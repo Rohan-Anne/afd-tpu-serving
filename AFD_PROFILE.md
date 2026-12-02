@@ -1,180 +1,234 @@
-# AFD per-layer profiling: what each grey cell costs
+# AFD profiling report: per-layer bottlenecks of attention-FFN disaggregation
 
-This answers the midpoint-poster next step ("profile one layer of AFD and of
-colocated serving to measure what each grey cell costs, and fix the biggest
-bottleneck first"). It uses the profile traces already in the bucket; no new
-TPU run.
+**Qwen3-30B-A3B, 8×TPU v6e, vLLM + vllm-torchtpu. CS 5470 Team 27.**
 
-## Data and method
+This report profiles one MoE layer of attention-FFN disaggregation (AFD) and
+of the colocated baseline to find *why* AFD v1 is slower, measure the cost of
+each piece of a layer, and rank the bottlenecks. It answers the midpoint
+poster's next step ("profile one layer of AFD and of colocated serving to
+measure what each grey cell costs, and fix the biggest bottleneck first").
+Design and first results: [AFD.md](AFD.md); baseline: [BASELINE.md](BASELINE.md).
 
-- Traces (PyTorch/Kineto, `*.pt.trace.json.gz`), c=16, 1024/256 workload:
-  - AFD `afd_dp2`, run `20261106-170404`: rank 0 (an attention chip),
-    rank 4 (an expert chip).
-  - Colocated `dp2_tp4_ep`, run `20261105-150348`: rank 0.
-- Tooling (in `afd/`):
-  - `profile_layer.py` streams one 4 GB-decompressed trace and sums every
-    device `ph:"X"` op by (process, thread, category, op name).
-  - `profile_compare.py` buckets the TPU-device "XLA Ops" into AFD categories
-    and normalises **per decode step** (so traces of different length compare).
-- The whole 48-layer forward is one compiled HLO module, so layers can't be
-  split at the module level; we bucket the individual device ops instead. On
-  TPU the collectives are synchronous, so a chip that finishes its role early
-  **blocks inside the exchange collective** — that wait is how the "grey cell"
-  idle time shows up, not as a gap.
+---
 
-**Validation.** Per-step device-op time matches the independently measured
-TPOT at c=16: colocated 9.0 ms/step vs 7.9 ms TPOT; AFD 11.5–11.7 ms/step vs
-10.8 ms TPOT. The small excess is profiler overhead. This confirms the
-per-step numbers below are real.
+## 1. Executive summary
 
-## Per-decode-step device time (µs, summed over all 48 layers)
+- **AFD v1 is 19–44% slower than colocated, and the gap widens with load**
+  (−19% at 1 request, −28% at 16, −44% at 128).
+- **The bottleneck changes with concurrency:**
+  - **Low load (c≤16): idle bubbles.** The 4 attention chips finish attention
+    in ~1.3 ms then **sit idle ~3.7 ms per step** blocked in the combine
+    collective while the 4 expert chips grind through the experts. AFD v1 is
+    **expert-latency-bound, not attention-bound** — correcting the poster's
+    guess.
+  - **High load (c=128, worst gap): exchange.** The idle bubble closes (the
+    attention chips get real batch-scaled work), and **collective traffic
+    dominates** — 40–46% of every AFD chip's time vs a steady ~30% for
+    colocated. This cross-chip token tax is intrinsic to disaggregation.
+- **The expert chip is the long pole throughout** (55.7 ms/launch at c=128 vs
+  the attention chip's 9.4 ms): 4 chips hold all 128 experts, so each does 2×
+  the expert work of a colocated chip, plus the collectives around it.
+- **Fix order the profile implies:** (1) remove wasted work on both roles,
+  (2) rebalance the attention:expert split toward experts, (3) cut/overlap the
+  exchange. Micro-batch overlap, previously the headline fix, only helps at low
+  concurrency and will **not** fix the −44% at c=128.
+
+---
+
+## 2. Setup and method
+
+- **Traces:** PyTorch/Kineto Chrome traces (`*.pt.trace.json.gz`), one per
+  chip, from `--profile` benchmark runs, 1024-in/256-out, c=16 and c=128.
+  - AFD `afd_dp2`: c=16 run `20261106-170404`, c=128 run `20261202-134519`.
+  - Colocated `dp2_tp4_ep`: c=16 run `20261105-150348`, c=128 run `20261202-141514`.
+- **Tooling** (`afd/`, committed):
+  - `profile_layer.py` streams one trace (≈4 GB decompressed) and sums every
+    TPU-device op by (process, thread, category, op name) without loading it
+    all into memory.
+  - `profile_compare.py` buckets the device "XLA Ops" into AFD-relevant
+    categories (attention, expert matmul, dispatch all-gather, combine
+    reduce-scatter, TP all-reduce, dense fusion, …).
+- **Why ops, not layers:** the whole 48-layer forward compiles to one HLO
+  module, so layers can't be split at the module level; we bucket the
+  individual device ops instead, summed over all 48 layers of a step.
+- **How idle shows up:** TPU collectives are synchronous, so a chip that
+  finishes its role early **blocks inside the exchange collective**. The
+  "grey-cell" idle time therefore appears as *inflated collective duration*,
+  not as timeline gaps — which is exactly how we price it.
+- **Ranks analysed:** attention chip = rank 0, expert chip = rank 4 (AFD),
+  one chip for colocated. Ranks within a role are symmetric by design.
+
+**Validation.** Per-step device-op time matches independently-measured TPOT at
+c=16: colocated 9.0 ms/step vs 7.9 ms TPOT; AFD 11.5–11.7 ms/step vs 10.8 ms
+TPOT. Profiled throughput also matches the measured sweep (AFD c=128 3060 vs
+3016 tok/s; colocated c=128 5831 vs 5425). The small excess is profiler
+overhead. These confirm the breakdown is real.
+
+---
+
+## 3. Measured serving results (the "what")
+
+| | AFD out tok/s | AFD per-user | AFD TPOT | AFD TTFT | Coloc out tok/s | Coloc per-user | Coloc TPOT | Coloc TTFT | AFD vs coloc |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| c=1 | 116 | 118 | 8.4 ms | 60 ms | 142 | 146 | 6.9 ms | 52 ms | −19% |
+| c=16 | 1,254 | 92 | 10.8 ms | 406 ms | 1,729 | 127 | 7.9 ms | 276 ms | −28% |
+| c=128 | 3,016 | 34 | 29.8 ms | 1,969 ms | 5,425 | 61 | 16.3 ms | 1,021 ms | −44% |
+
+Colocated here is `dp2_tp4_ep` (2 replicas of TP=4); full sweep in
+`results/summary.csv`. The gap grows monotonically with concurrency.
+
+---
+
+## 4. Per-layer device breakdown at c=16 (the "why" at low load)
+
+Per decode step, summed over all 48 layers (µs). Normaliser validated in §2.
 
 | category | AFD attn chip | AFD expert chip | colocated chip |
 |---|---:|---:|---:|
-| attention (RPA) | 1294 | 1064 *(wasted: padding)* | 998 |
-| expert gmm | 180 *(≈0, empty range)* | 4150 | 2759 |
-| router topk | 134 | 133 | 129 |
-| dispatch all-gather | 620 | 1163 | 624 |
-| combine reduce-scatter | **4369** | 194 | 640 |
-| TP all-reduce | 1810 | 1760 | 1368 |
-| expert-weight async copy | 140 | 1574 | 999 |
-| fusion (norms/proj/head) | 2473 | 1187 | 1043 |
-| sort / misc | ~480 | ~470 | ~460 |
-| **sum of ops / step** | **11478** | **11694** | **8992** |
-| device-busy ms per module launch | 2.41 | 4.52 | 1.85 |
+| attention (RPA) | 1,294 | 1,064 *(wasted: padding)* | 998 |
+| expert matmul (gmm + ragged gather-reduce) | 346 *(≈0, empty range)* | 5,754 | 3,782 |
+| router top-k | 134 | 133 | 129 |
+| dispatch all-gather | 620 | 1,163 | 624 |
+| **combine reduce-scatter** | **4,369** | 194 | 640 |
+| TP all-reduce | 1,810 | 1,760 | 1,368 |
+| dense fusion (proj/MLP/head) | 2,433 | 1,148 | 1,008 |
+| **sum of ops / step** | **~11,500** | **~11,700** | **~9,000** |
+| device-busy ms/launch | 2.41 | 4.52 | 1.85 |
 
-Both AFD roles run the *same* compiled program in lockstep; they differ only
-in runtime data (attention chip's expert range is empty, so its gmm ≈ 0; the
-expert chip runs attention on padding). A decode step's wall time is set by
-the slower role, ≈ 11.7 ms, vs 9.0 ms colocated.
+Both AFD roles run the *same* compiled program in lockstep and differ only in
+runtime data: the attention chip's expert range is empty (gmm ≈ 0), and the
+expert chip runs attention on padding. The step wall time is set by the slower
+role, ≈ 11.7 ms, vs 9.0 ms colocated.
 
-## What each grey cell costs
+**What each grey cell costs at c=16:**
+1. **Attention chips idle ≈ 3.7 ms/step (~32%)** — the combine reduce-scatter
+   is 4,369 µs on the AFD attention chip vs 640 µs colocated for the *same*
+   data: the chip blocks waiting for the expert chip's 5.75 ms of matmul.
+2. **Expert chips waste ≈ 1.06 ms/step** running attention on padding.
+3. **Experts on 4 chips, not 8:** expert matmul is 5,754 µs vs 3,782 µs
+   colocated, on half the chips — making the expert chip the long pole.
 
-1. **Attention chips idle while experts run ≈ 3.7 ms/step** (≈ 32% of the
-   attention chip's step). It appears as inflated combine reduce-scatter:
-   4369 µs on the AFD attention chip vs 640 µs colocated for the *same* data
-   volume. The attention chip finishes attention in ~1.3 ms, then blocks in
-   the combine collective until the expert chip finishes its 4.15 ms of gmm.
+**Finding (corrects the poster):** attention compute is cheap (~1.3 ms);
+AFD v1 is **expert-bound**. The attention chips idle waiting for the experts.
 
-2. **Expert chips run attention on padding ≈ 1.06 ms/step** (≈ 9% of the
-   expert chip's step) — pure waste, since no real request lives there.
+---
 
-3. **Expert compute concentrated on 4 chips ≈ +1.4 ms/step.** Each expert chip
-   holds 32 experts (vs 16 colocated), so gmm is 4150 µs vs 2759 µs, and only
-   4 chips do it instead of 8. The related expert-weight streaming
-   (async copy) is +0.6 ms. These are what make the expert chip the long pole.
+## 5. How the bottleneck shifts with load (c=16 → c=128)
 
-## Headline finding (revises the poster's guess)
+Composition = % of each chip's device-op time (normalisation-free, so valid at
+both concurrencies).
 
-The poster guessed "attention is the bottleneck, since AFD runs all of it on
-4 chips." **The profile says the opposite: AFD v1 is expert-bound.** Attention
-compute is cheap (~1.3 ms/step, barely above colocated's ~1.0 ms). The long
-pole is the 4 expert chips (experts take ~1.5× longer on half the chips), and
-the 4 attention chips idle ~3.7 ms/step waiting for them in the combine
-collective. The AFD−colocated gap on the critical (expert) path breaks down
-as: expert gmm +1.4 ms, expert-weight copy +0.6 ms, dispatch wait +0.5 ms,
-TP all-reduce +0.4 ms — total ≈ +2.5 ms, matching the measured +2.9 ms TPOT.
+| category (% of chip) | AFD attn c16 | AFD attn c128 | AFD exp c16 | AFD exp c128 |
+|---|---:|---:|---:|---:|
+| attention | 11.3 | 9.9 | 9.1 | 2.1 |
+| expert matmul | 3.0 | 2.5 | 49.2 | 42.5 |
+| dispatch all-gather | 5.4 | 8.8 | 9.9 | 17.2 |
+| **combine reduce-scatter** | **38.1** | **14.1** | 1.7 | 0.1 |
+| TP all-reduce | 15.8 | 23.1 | 15.1 | 23.4 |
+| dense fusion | 21.2 | 36.8 | 9.8 | 9.8 |
+| **exchange (AG+RS+AR)** | **59.2** | **46.0** | 26.7 | 40.7 |
 
-## Fix the biggest bottleneck first
+- **The idle bubble closes at c=128:** the attention chip's combine wait falls
+  38% → 14%, and its dense-projection compute rises 21% → 37%. At high load the
+  attention chips have real batch-scaled work, so they idle far less.
+- **Collectives grow into the dominant cost:** TP all-reduce rises 15% → 23%
+  on *both* chip groups; the expert chip's exchange share rises 27% → 41%.
+- **Expert chip stays the long pole** — device-busy jumps to 55.7 ms/launch
+  (vs 9.4 ms attention), split ~42% expert matmul / ~41% collectives.
 
-1. **Micro-batch overlap (biggest win).** The 3.7 ms/step attention-chip idle
-   is the single largest grey cell. Splitting the batch and pipelining
-   micro-batches between the two chip groups lets the attention chips do the
-   next micro-batch's attention while the expert chips run experts, filling
-   the bubble. This is AFD.md "Next" item 2 (MegaScale-Infer style).
-2. **Mask the expert replica's padding attention** (AFD.md "Next" item 1):
-   removes ~1.06 ms/step from the long pole directly, cheap plugin change.
-3. **Rebalance the split.** Because the system is expert-bound at c=16, a 4:4
-   split over-provisions attention and under-provisions experts. A 2:6
-   (attention:expert) split would shorten the long pole — but needs a
-   different attention layout (AFD.md "Next" item 3).
+---
 
-## Update: c=128 (where the gap is worst, −44%)
+## 6. AFD vs colocated at c=128 (isolating the AFD penalty)
 
-Profiled run `20261202-134519` at c=128 (same workload). Because the c=128
-expert-chip trace lacks a clean once-per-step marker, we compare the **time
-composition** of each role (% of that rank's device-op time), which is
-normalisation-free.
-
-| category (% of rank) | c128 attn | c128 expert | c16 attn | c16 expert | c16 coloc |
-|---|---:|---:|---:|---:|---:|
-| attention | 9.9 | 2.1 | 11.3 | 9.1 | 11.1 |
-| expert gmm (incl. ragged gather-reduce) | 2.5 | 42.5 | 3.0 | 49.2 | 42.1 |
-| dispatch all-gather | 8.8 | 17.2 | 5.4 | 9.9 | 6.9 |
-| combine reduce-scatter | 14.1 | 0.1 | 38.1 | 1.7 | 7.1 |
-| TP all-reduce | 23.1 | 23.4 | 15.8 | 15.1 | 15.2 |
-| dense fusion (proj/MLP/head) | 36.8 | 9.8 | 21.2 | 9.8 | 11.2 |
-| **exchange (AG+RS+AR)** | **46.0** | **40.7** | **59.2** | **26.7** | **29.3** |
-
-Device-busy intensity: attn 9.4 ms/launch, expert **55.7 ms/launch** (expert
-still the long pole).
-
-**The bottleneck moves with concurrency:**
-
-1. **The c=16 idle bubble largely closes at c=128.** The attention chip's
-   combine reduce-scatter wait falls from 38% to 14%; its dense-projection
-   compute rises from 21% to 37%. At high load the attention chips have real
-   batch-scaled work, so they idle much less. **Micro-batch overlap therefore
-   helps most at low concurrency, not at the c=128 point where the gap is
-   worst.**
-2. **Collective traffic grows into the dominant tax at c=128.** TP all-reduce
-   holds ~23% on *both* chip groups (up from 15%), dispatch all-gather grows,
-   and the expert chip now spends 41% of its time in collectives (up from
-   27%). AFD's cross-group exchange and the all-reduce over only 4 attention
-   chips scale with token volume and dominate at scale.
-3. **Expert chip stays the long pole**, now split ~42% expert matmul /
-   ~41% collectives.
-
-So the −44% at c=128 is **exchange/collective-bound**, not an idle bubble.
-Levers that matter here: cut AFD's extra exchange volume (remove wasted
-padding work, overlap dispatch/combine with compute), rebalance the split, or
-reduce the TP all-reduce cost — micro-batching alone buys little at c=128.
-
-## Resolved: AFD vs colocated, both at c=128
-
-Profiled colocated `dp2_tp4_ep` at c=128 (run `20261202-141514`, 5831 tok/s,
-matching the measured ~5425) to isolate AFD-specific cost from inherent
-c=128 cost.
-
-| category (% of rank) | AFD attn | AFD expert | **coloc c128** | coloc c16 |
+| category (% of chip) | AFD attn | AFD expert | **colocated c128** | colocated c16 |
 |---|---:|---:|---:|---:|
 | TP all-reduce | 23.1 | 23.4 | **15.4** | 15.2 |
 | dispatch all-gather | 8.8 | 17.2 | **11.3** | 6.9 |
 | combine reduce-scatter | 14.1 | 0.1 | **3.1** | 7.1 |
-| **exchange (AG+RS+AR)** | **46.0** | **40.7** | **29.8** | 29.3 |
-| compute (attn+gmm+fusion) | 49 | 54 | 64 | 64 |
+| **exchange total** | **46.0** | **40.7** | **29.8** | 29.3 |
+| compute total (attn+gmm+fusion) | 49 | 54 | **64** | 64 |
+| device-busy ms/launch | 9.40 | 55.71 | **3.96** | 1.85 |
 
-**The exchange overhead is a genuine AFD penalty, and it widens with load.**
-Colocated's exchange fraction is essentially flat across concurrency
-(29.3% at c=16, 29.8% at c=128) — all 8 chips stay busy and balanced. AFD's
-rises to 40–46% at c=128, i.e. **~11–16 points more of every chip's time is
-spent in collectives than colocated at the same batch.** The excess is:
+**The exchange overhead is a genuine AFD penalty that widens with load.**
+Colocated's exchange fraction is flat across concurrency (29.3% at c=16,
+29.8% at c=128) — all 8 chips stay busy and balanced. AFD's rises to 40–46% at
+c=128, i.e. **11–16 points more of every chip's time spent in collectives**
+than colocated at the same batch. The excess is:
 - **TP all-reduce 23% vs 15%** — AFD reduces over only 4 attention chips and
   adds the cross-group combine, so the all-reduce is heavier.
-- **cross-group dispatch/combine** — all-gather 17% (expert) vs 11%, and the
+- **cross-group dispatch/combine** — all-gather 17% vs 11% (expert), plus the
   attention chip's residual combine wait (14% vs 3%).
 
-This explains why the throughput gap worsens with concurrency (−28% at c=16
-→ −44% at c=128): colocated holds ~30% exchange while AFD's exchange grows.
-The fix that matters at scale is **cutting AFD's exchange volume / overlapping
-it with compute**, not micro-batching (which only fills the low-concurrency
-idle bubble). Colocated at c=128 is the target: 64% compute, 30% exchange,
-all 8 chips balanced (3.96 ms/launch vs AFD's 9.4 attn / 55.7 expert).
+This is why the gap worsens from −28% (c=16) to −44% (c=128): colocated holds
+~30% exchange while AFD's exchange grows with token volume.
 
-## Caveats
+---
+
+## 7. Bottleneck analysis (consolidated)
+
+1. **Cross-chip exchange (dominant at high load).** Disaggregation forces every
+   MoE layer to ship all tokens to the expert chips and back; colocated never
+   pays this because its experts share the attention chips. Hidden by the idle
+   bubble at c=16, it dominates at c=128 (40–46% of each chip).
+2. **Overloaded expert chips (the long pole everywhere).** 4 chips hold all 128
+   experts → each does 2× the expert matmul of a colocated chip (5.75 vs
+   3.78 ms/step at c=16) and carries the dispatch/all-reduce around it. The
+   step is gated by this chip (55.7 ms/launch at c=128).
+3. **Idle attention chips (dominant at low load).** With only ~1.3 ms of
+   attention work, the attention chips stall ~3.7 ms/step in the combine
+   collective waiting for the experts — 32% of their step at c=16, fading to
+   14% at c=128.
+4. **Wasted work (constant tax).** The expert chips run attention on padding
+   (~1.06 ms/step), and the attention chips load 32 experts they never use
+   (memory).
+
+---
+
+## 8. Recommendations (fix order)
+
+1. **Remove wasted work first — cheap, high-information.** Mask the expert
+   replica's padding attention and skip loading experts on the attention
+   chips (AFD.md "Next" item 1). Directly shortens the expert long pole that
+   gates every step; small `afd/plugin` change. Re-profile to confirm.
+2. **Rebalance the attention:expert split.** 4:4 over-provisions attention
+   (idle/slack) and starves experts (the long pole, 6× more loaded). Try 3:5
+   or 2:6 to shorten the expert chip; needs a different attention layout
+   (AFD.md "Next" item 3).
+3. **Cut or hide the exchange (the high-load fix).** Overlap dispatch/combine
+   with the expert matmul within a layer, and investigate why AFD's all-reduce
+   is 23% vs colocated's 15% — possibly restructure the combine so summing all
+   128 experts avoids a full 4-chip all-reduce on top of the reduce-scatter.
+4. **Micro-batch overlap — demoted.** It fills the low-concurrency idle bubble
+   (helps c≤16 latency) but there is little idle to fill at c=128, so it will
+   not close the −44% gap. Do it for latency, not for the headline number.
+5. **Re-profile after each change** with `profile_layer.py` + `profile_compare.py`
+   and `PROFILE_CONCURRENCY=128` runs, to confirm the bottleneck moved.
+
+---
+
+## 9. Caveats
 
 - One rank per role per layout; ranks within a role are symmetric by design.
 - The c=128 expert-chip trace is small (37 MB, 79 module launches captured);
-  composition fractions are robust but absolute per-step timing is not, so we
-  report composition, not per-step µs, at c=128.
-- The c=128 expert-chip trace is small (37 MB, 79 module launches captured);
-  composition fractions are robust but absolute per-step timing is not, so we
-  report composition, not per-step µs, at c=128.
-- One rank per role analysed; ranks within a role are symmetric by design.
-- Op sums exclude time not attributed to named device ops; categories are
-  compared like-for-like across traces, so the comparison holds.
+  composition fractions are robust, but absolute per-step µs are not, so c=128
+  results are reported as composition (%), not per-step µs.
+- Op sums exclude time not attributed to named device ops; all comparisons are
+  like-for-like across traces, so the comparison holds.
+
+---
+
+## 10. Reproduce
+
+```bash
+# pull one rank's trace (gcloud storage check_hashes=never on this install)
+gcloud storage cp <run>/profile/<layout>/rank_N/*.pt.trace.json.gz rankN.json.gz
+python3 afd/profile_layer.py   rankN.json.gz --dump rankN_agg.json
+python3 afd/profile_compare.py attn=... expert=... colocated=...
+
+# a fresh profiled run at a chosen concurrency (profile-only, minimal TPU time)
+PROFILE_CONCURRENCY=128 REPEATS=0 GSM8K=0 scripts/launch_spot.sh 8 3 afd_dp2
 ```
-reproduce:
-  python3 afd/profile_layer.py   profile/<layout>/rankN.json.gz --dump <agg>.json
-  python3 afd/profile_compare.py attn=... expert=... colocated=...
-```
+
+Runs profiled: AFD `20261106-170404` (c16), `20261202-134519` (c128);
+colocated `20261105-150348` (c16), `20261202-141514` (c128). Traces live in
+`gs://cs5470-fa26-team27-data/colocated/runs/<run>/profile/`.
