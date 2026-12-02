@@ -130,13 +130,43 @@ Levers that matter here: cut AFD's extra exchange volume (remove wasted
 padding work, overlap dispatch/combine with compute), rebalance the split, or
 reduce the TP all-reduce cost — micro-batching alone buys little at c=128.
 
+## Resolved: AFD vs colocated, both at c=128
+
+Profiled colocated `dp2_tp4_ep` at c=128 (run `20261202-141514`, 5831 tok/s,
+matching the measured ~5425) to isolate AFD-specific cost from inherent
+c=128 cost.
+
+| category (% of rank) | AFD attn | AFD expert | **coloc c128** | coloc c16 |
+|---|---:|---:|---:|---:|
+| TP all-reduce | 23.1 | 23.4 | **15.4** | 15.2 |
+| dispatch all-gather | 8.8 | 17.2 | **11.3** | 6.9 |
+| combine reduce-scatter | 14.1 | 0.1 | **3.1** | 7.1 |
+| **exchange (AG+RS+AR)** | **46.0** | **40.7** | **29.8** | 29.3 |
+| compute (attn+gmm+fusion) | 49 | 54 | 64 | 64 |
+
+**The exchange overhead is a genuine AFD penalty, and it widens with load.**
+Colocated's exchange fraction is essentially flat across concurrency
+(29.3% at c=16, 29.8% at c=128) — all 8 chips stay busy and balanced. AFD's
+rises to 40–46% at c=128, i.e. **~11–16 points more of every chip's time is
+spent in collectives than colocated at the same batch.** The excess is:
+- **TP all-reduce 23% vs 15%** — AFD reduces over only 4 attention chips and
+  adds the cross-group combine, so the all-reduce is heavier.
+- **cross-group dispatch/combine** — all-gather 17% (expert) vs 11%, and the
+  attention chip's residual combine wait (14% vs 3%).
+
+This explains why the throughput gap worsens with concurrency (−28% at c=16
+→ −44% at c=128): colocated holds ~30% exchange while AFD's exchange grows.
+The fix that matters at scale is **cutting AFD's exchange volume / overlapping
+it with compute**, not micro-batching (which only fills the low-concurrency
+idle bubble). Colocated at c=128 is the target: 64% compute, 30% exchange,
+all 8 chips balanced (3.96 ms/launch vs AFD's 9.4 attn / 55.7 expert).
+
 ## Caveats
 
-- **No colocated c=128 profile yet.** The all-reduce (~23%) and exchange also
-  exist in colocated serving (colocated c=16 all-reduce was 15%). Without a
-  colocated c=128 trace we cannot fully separate "AFD-specific penalty" from
-  "inherent cost at c=128." A colocated c=128 profile (add `dp2_tp4_ep` with
-  `PROFILE_CONCURRENCY=128`) would close this.
+- One rank per role per layout; ranks within a role are symmetric by design.
+- The c=128 expert-chip trace is small (37 MB, 79 module launches captured);
+  composition fractions are robust but absolute per-step timing is not, so we
+  report composition, not per-step µs, at c=128.
 - The c=128 expert-chip trace is small (37 MB, 79 module launches captured);
   composition fractions are robust but absolute per-step timing is not, so we
   report composition, not per-step µs, at c=128.
