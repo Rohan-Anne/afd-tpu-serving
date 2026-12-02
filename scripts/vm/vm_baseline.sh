@@ -295,13 +295,21 @@ hf_hub_download('anon8231489123/ShareGPT_Vicuna_unfiltered',
 fi
 
 if [ -n "$PROFILE_CONCURRENCY" ] && [ "${SWEEP:-1}" != 0 ]; then
-  # Separate, shorter run so profiler overhead never touches measured numbers.
-  c=$PROFILE_CONCURRENCY
-  pn=${PROFILE_PROMPTS:-$((2 * c))}
-  echo "$(date -Is) profiled run c=$c n=$pn"
-  bench "${first_wl%%:*}" "${first_wl##*:}" "$c" "$pn" "profile_c$c" --profile \
-    2>&1 | tee "$W/logs/${MODE}_profile_c$c.log"
-  sleep 20  # let ranks finish writing traces
+  # Separate, shorter runs so profiler overhead never touches measured numbers.
+  # PROFILE_CONCURRENCY may be a space-separated list; each c's traces are moved
+  # into profile/$MODE/c$c/ so one VM can profile several concurrencies without
+  # them mixing (the profiler always writes rank_*/plugins under /profile).
+  for c in $PROFILE_CONCURRENCY; do
+    pn=${PROFILE_PROMPTS:-$((2 * c))}
+    echo "$(date -Is) profiled run c=$c n=$pn"
+    bench "${first_wl%%:*}" "${first_wl##*:}" "$c" "$pn" "profile_c$c" --profile \
+      2>&1 | tee "$W/logs/${MODE}_profile_c$c.log"
+    sleep 20  # let ranks finish writing traces
+    mkdir -p "$PROFILE_DIR/c$c"
+    for d in "$PROFILE_DIR"/rank_* "$PROFILE_DIR"/plugins; do
+      [ -e "$d" ] && mv "$d" "$PROFILE_DIR/c$c/"
+    done
+  done
   timeout 900 gcloud storage rsync -r "$W/profile/" "$DEST/profile/" --quiet || echo "WARN: profile upload failed"
 fi
 
