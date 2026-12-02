@@ -84,7 +84,7 @@ case "$MODE" in
     RUN_EXTRAS=1                     # GSM8K (+ ShareGPT if SHAREGPT=1)
     # Discarded passes that exercise small and large batches before measuring.
     WARMUPS="${WARMUPS-1:4 128:128}"
-    PROFILE_CONCURRENCY=16
+    PROFILE_CONCURRENCY="${PROFILE_CONCURRENCY:-16}"
     ;;
   *) echo "unknown mode $MODE" >&2; exit 2 ;;
 esac
@@ -297,8 +297,9 @@ fi
 if [ -n "$PROFILE_CONCURRENCY" ] && [ "${SWEEP:-1}" != 0 ]; then
   # Separate, shorter run so profiler overhead never touches measured numbers.
   c=$PROFILE_CONCURRENCY
-  echo "$(date -Is) profiled run c=$c"
-  bench "${first_wl%%:*}" "${first_wl##*:}" "$c" $((2 * c)) "profile_c$c" --profile \
+  pn=${PROFILE_PROMPTS:-$((2 * c))}
+  echo "$(date -Is) profiled run c=$c n=$pn"
+  bench "${first_wl%%:*}" "${first_wl##*:}" "$c" "$pn" "profile_c$c" --profile \
     2>&1 | tee "$W/logs/${MODE}_profile_c$c.log"
   sleep 20  # let ranks finish writing traces
   timeout 900 gcloud storage rsync -r "$W/profile/" "$DEST/profile/" --quiet || echo "WARN: profile upload failed"

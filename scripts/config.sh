@@ -24,6 +24,20 @@ KEEP_CACHE="${KEEP_CACHE:-false}"
 # Times each concurrency sweep runs per layout, to show run-to-run noise.
 REPEATS="${REPEATS:-2}"
 
+# Concurrency for the separate profiled run (vm_baseline.sh). smoke disables it.
+# Raise it (e.g. 128) to profile at high load; see AFD_PROFILE.md.
+PROFILE_CONCURRENCY="${PROFILE_CONCURRENCY:-16}"
+
+# SWEEP=0 skips the concurrency sweep. GSM8K/SHAREGPT toggle the accuracy and
+# real-text points. Set GSM8K=0 REPEATS=0 for a profile-only session.
+SWEEP="${SWEEP:-1}"
+GSM8K="${GSM8K:-1}"
+SHAREGPT="${SHAREGPT:-0}"
+
+# Prompts for the profiled run (default: 2x the concurrency, two waves).
+PROFILE_PROMPTS="${PROFILE_PROMPTS:-}"
+
+
 # Directory on the VM that holds the compile cache, HF weights, results, and logs.
 VM_WORKDIR="${VM_WORKDIR:-/opt/afd}"
 
@@ -37,7 +51,7 @@ CACHE_URI="$BUCKET/$BUCKET_PREFIX/cache"
 write_config_snapshot() {
   {
     echo "# Snapshot of scripts/config.sh values, written $(date '+%F %T %Z')"
-    for v in PROJECT BUCKET BUCKET_PREFIX IMAGE MAX_V6E_CHIPS MAX_V5P_CHIPS DISK_GB KEEP_CACHE REPEATS VM_WORKDIR; do
+    for v in PROJECT BUCKET BUCKET_PREFIX IMAGE MAX_V6E_CHIPS MAX_V5P_CHIPS DISK_GB KEEP_CACHE REPEATS PROFILE_CONCURRENCY PROFILE_PROMPTS SWEEP GSM8K SHAREGPT VM_WORKDIR; do
       printf '%s=%q\n' "$v" "${!v}"
     done
     echo 'RUNS_URI="$BUCKET/$BUCKET_PREFIX/runs"'
