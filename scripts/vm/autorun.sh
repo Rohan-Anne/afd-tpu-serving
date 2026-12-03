@@ -46,7 +46,11 @@ for step in $STEPS; do
   status "running $step"
   # Cold start (download + compile) is bounded inside vm_baseline.sh; this is
   # a backstop for anything else hanging.
-  case "$step" in afd_xfer|afd_jax) script=./vm_afd.sh ;; *) script=./vm_baseline.sh ;; esac
+  case "$step" in
+    afd_xfer|afd_jax) script=./vm_afd.sh ;;
+    sglang_*) script=./vm_sglang.sh ;;
+    *) script=./vm_baseline.sh ;;
+  esac
   if timeout 7200 bash "$script" "$step" > "$VM_WORKDIR/logs/$step.out" 2>&1; then
     status "DONE $step"
   else

@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AFD on 8x TPU v6e — Simple Visual Optimization Guide</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --text: #0f172a;
+    --muted: #475569;
+    --border: #e2e8f0;
+    --blue: #2563eb;
+    --blue-lt: #dbeafe;
+    --orange: #ea580c;
+    --orange-lt: #ffedd5;
+    --green: #16a34a;
+    --green-lt: #dcfce7;
+    --red: #dc2626;
+    --red-lt: #fee2e2;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 20px 64px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 2rem; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .subtitle { color: var(--muted); font-size: 1.05rem; margin: 0 0 28px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 24px 28px;
+    margin-bottom: 22px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  }
+  h2 {
+    font-size: 1.28rem;
+    margin: 0 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    display: inline-block;
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .badge-blue { background: var(--blue-lt); color: var(--blue); }
+  .badge-green { background: var(--green-lt); color: var(--green); }
+  .badge-orange { background: var(--orange-lt); color: var(--orange); }
+  .badge-red { background: var(--red-lt); color: var(--red); }
+  p { margin: 0 0 12px; color: #1e293b; }
+  .viz {
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px;
+    margin: 14px 0 16px;
+    overflow-x: auto;
+  }
+  .viz svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 14px;
+    margin-top: 10px;
+  }
+  .box {
+    border-radius: 10px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    background: #f8fafc;
+  }
+  .box-keep { border-left: 4px solid var(--green); background: #f0fdf4; }
+  .box-drop { border-left: 4px solid #94a3b8; background: #f8fafc; }
+  .box h3 { margin: 0 0 6px; font-size: 0.95rem; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin-bottom: 5px; font-size: 0.95rem; }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 230px 1fr 82px;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 9px;
+    font-size: 0.92rem;
+  }
+  .bar-track {
+    background: #e2e8f0;
+    border-radius: 999px;
+    height: 18px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--blue);
+  }
+  .bar-fill.win { background: var(--green); }
+  .bar-fill.base { background: #64748b; }
+  .bar-val { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.93rem; margin-top: 8px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.85rem; text-transform: uppercase; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AFD on 8x TPU v6e: Optimization Guide</h1>
+  <p class="subtitle">
+    A self-contained visual guide to building and optimizing <strong>Attention-FFN Disaggregation (AFD)</strong> for a 30B Mixture-of-Experts LLM on 8 Google Cloud TPU v6e chips.
+  </p>
+
+  <!-- INTRO FOR NEWCOMERS -->
+  <div class="card">
+    <h2>What Is This Project?</h2>
+    <p>
+      <strong>Qwen3-30B-A3B</strong> is a Mixture-of-Experts (MoE) language model. Every layer does two jobs: <strong>Attention</strong> (reading conversation history) and <strong>Experts</strong> (routing each word to 8 of 128 specialist sub-networks).
+    </p>
+    <p>
+      Normally all 8 TPU chips do both jobs (<strong>Colocated</strong>). With <strong>AFD</strong>, we split the 8 TPU v6e chips into dedicated Attention chips and dedicated Expert chips inside <code>sglang-jax</code>.
+    </p>
+    <div class="grid-2" style="margin-top: 10px;">
+      <div class="box">
+        <h3>Metrics</h3>
+        <ul>
+          <li><strong><code>tok/s</code>:</strong> Total output tokens/sec across all users (higher is better).</li>
+          <li><strong>TTFT:</strong> Wait for the first word (lower is better).</li>
+          <li><strong>TPOT:</strong> Time per output word; under 50 ms feels fast (lower is better).</li>
+        </ul>
+      </div>
+      <div class="box">
+        <h3>Two Phases</h3>
+        <ul>
+          <li><strong>Prefill:</strong> Reading the prompt (drives TTFT).</li>
+          <li><strong>Decode:</strong> Generating the reply word by word (drives TPOT and <code>tok/s</code>).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- PROGRESSION CHART -->
+  <div class="card">
+    <h2>Throughput Climb (128 Users, 1K Prompt / 256 Output)</h2>
+    <div class="viz" style="padding: 20px 22px;">
+      <div class="bar-row">
+        <div>1. Initial AFD (<code>4A:4E</code>)</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 73.8%"></div></div>
+        <div class="bar-val">3,163</div>
+      </div>
+      <div class="bar-row">
+        <div>2. + Skip Expert Attention + <code>row</code></div>
+        <div class="bar-track"><div class="bar-fill" style="width: 84.9%"></div></div>
+        <div class="bar-val">3,639</div>
+      </div>
+      <div class="bar-row">
+        <div>3. + Reduce-Scatter return</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 85.9%"></div></div>
+        <div class="bar-val">3,678</div>
+      </div>
+      <div class="bar-row">
+        <div>4. + <code>row_snake</code> + INT8 experts</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 90.9%"></div></div>
+        <div class="bar-val">3,893</div>
+      </div>
+      <div class="bar-row">
+        <div><strong>5. + Ping-Pong Overlap (Ours)</strong></div>
+        <div class="bar-track"><div class="bar-fill win" style="width: 98.6%"></div></div>
+        <div class="bar-val" style="color: var(--green);">4,225</div>
+      </div>
+      <div class="bar-row" style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed #cbd5e1;">
+        <div>Colocated Baseline (INT8)</div>
+        <div class="bar-track"><div class="bar-fill base" style="width: 100%"></div></div>
+        <div class="bar-val">4,284</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- HEAD-TO-HEAD ACROSS CONCURRENCIES & PROMPT LENGTHS -->
+  <div class="card">
+    <h2>AFD vs Colocated Across Workloads <span class="badge badge-green">INT8 vs INT8</span></h2>
+    <p>Green cells show where our best AFD (<code>Ping-Pong INT8</code>) beats colocated (<code>DP4 INT8</code>).</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Workload</th>
+          <th class="num">Users</th>
+          <th class="num">AFD tok/s</th>
+          <th class="num">Coloc tok/s</th>
+          <th class="num">AFD TTFT</th>
+          <th class="num">Coloc TTFT</th>
+          <th class="num">AFD TPOT</th>
+          <th class="num">Coloc TPOT</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1K / 256</strong></td>
+          <td class="num"><strong>16</strong></td>
+          <td class="num" style="color: var(--green); font-weight: 700;">1,299 (+1.6%)</td>
+          <td class="num">1,279</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">678 ms (-4.7%)</td>
+          <td class="num">712 ms</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">9.70 ms</td>
+          <td class="num">9.76 ms</td>
+        </tr>
+        <tr>
+          <td><strong>1K / 256</strong></td>
+          <td class="num"><strong>64</strong></td>
+          <td class="num">3,155</td>
+          <td class="num">3,196</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">1,451 ms (-9.9%)</td>
+          <td class="num">1,611 ms</td>
+          <td class="num">14.64 ms</td>
+          <td class="num">13.76 ms</td>
+        </tr>
+        <tr>
+          <td><strong>1K / 256</strong></td>
+          <td class="num"><strong>128</strong></td>
+          <td class="num">4,225</td>
+          <td class="num">4,284</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">2,468 ms (-13.3%)</td>
+          <td class="num">2,847 ms</td>
+          <td class="num">20.66 ms</td>
+          <td class="num">18.75 ms</td>
+        </tr>
+        <tr>
+          <td><strong>1K / 256</strong></td>
+          <td class="num"><strong>256</strong></td>
+          <td class="num" style="color: var(--green); font-weight: 700;">5,065 (+9.9%)</td>
+          <td class="num">4,609</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">4,634 ms (-7.1%)</td>
+          <td class="num">4,985 ms</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">32.24 ms (-10.1%)</td>
+          <td class="num">35.87 ms</td>
+        </tr>
+        <tr>
+          <td><strong>4K / 256</strong></td>
+          <td class="num"><strong>64</strong></td>
+          <td class="num">1,207</td>
+          <td class="num">1,235</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">5,416 ms (-3.8%)</td>
+          <td class="num">5,631 ms</td>
+          <td class="num">31.97 ms</td>
+          <td class="num">29.89 ms</td>
+        </tr>
+        <tr>
+          <td><strong>4K / 256</strong></td>
+          <td class="num"><strong>128</strong></td>
+          <td class="num">1,357</td>
+          <td class="num">1,374</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">9,893 ms (-6.1%)</td>
+          <td class="num">10,541 ms</td>
+          <td class="num">55.75 ms</td>
+          <td class="num">52.03 ms</td>
+        </tr>
+        <tr>
+          <td><strong>4K / 256</strong></td>
+          <td class="num"><strong>256</strong></td>
+          <td class="num">1,367</td>
+          <td class="num">1,414</td>
+          <td class="num">21,067 ms</td>
+          <td class="num">19,991 ms</td>
+          <td class="num" style="color: var(--green); font-weight: 700;">64.73 ms (1.59x)</td>
+          <td class="num">102.95 ms</td>
+        </tr>
+        <tr>
+          <td><strong>256 / 1K</strong></td>
+          <td class="num"><strong>128</strong></td>
+          <td class="num">6,463</td>
+          <td class="num">10,510</td>
+          <td class="num">1,039 ms</td>
+          <td class="num">908 ms</td>
+          <td class="num">14.34 ms</td>
+          <td class="num">11.28 ms</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="font-size: 0.9rem; color: var(--muted); margin: 12px 0 0;">
+      <strong>Accuracy check (200 zero-shot GSM8K problems):</strong> AFD Ping-Pong INT8 = <strong>89.5%</strong> (179/200) vs Colocated INT8 = <strong>91.5%</strong> (183/200).
+    </p>
+  </div>
+
+  <!-- BIG PICTURE -->
+  <div class="card">
+    <h2>The Core Idea: Shared Chips vs Split Teams</h2>
+    <p>In normal serving, all 8 TPU chips do both jobs. In AFD, we split the 8 chips into two specialized teams.</p>
+    <div class="viz">
+      <svg viewBox="0 0 820 210" width="820" height="210">
+        <!-- Left: Colocated -->
+        <rect x="16" y="18" width="350" height="174" rx="14" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="191" y="46" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">NORMAL (Colocated)</text>
+        <text x="191" y="66" text-anchor="middle" font-size="12" fill="#475569">All 8 chips hold BOTH memory and experts</text>
+        <rect x="44" y="84" width="294" height="84" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="191" y="114" text-anchor="middle" font-size="14" font-weight="700" fill="#1e293b">Chips 0 to 7 (All 8 Chips)</text>
+        <text x="191" y="138" text-anchor="middle" font-size="13" fill="#2563eb">1. Read conversation (Attention)</text>
+        <text x="191" y="156" text-anchor="middle" font-size="13" fill="#ea580c">2. Run specialists (Experts)</text>
+
+        <!-- Right: AFD -->
+        <rect x="424" y="18" width="380" height="174" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="614" y="46" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">AFD (Split Into Two Teams)</text>
+
+        <rect x="452" y="60" width="324" height="46" rx="10" fill="#2563eb"/>
+        <text x="614" y="80" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff">Top 4 Chips: ATTENTION TEAM</text>
+        <text x="614" y="97" text-anchor="middle" font-size="11.5" fill="#dbeafe">Hold user conversations and read history</text>
+
+        <path d="M555 106 L555 130" stroke="#0f172a" stroke-width="2.2" marker-end="url(#arr)"/>
+        <text x="545" y="122" text-anchor="end" font-size="11" fill="#334155">send tokens</text>
+        <path d="M673 134 L673 110" stroke="#16a34a" stroke-width="2.2" marker-end="url(#arrG)"/>
+        <text x="683" y="122" text-anchor="start" font-size="11" fill="#16a34a">return answers</text>
+
+        <rect x="452" y="134" width="324" height="46" rx="10" fill="#ea580c"/>
+        <text x="614" y="154" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff">Bottom 4 Chips: EXPERT TEAM</text>
+        <text x="614" y="171" text-anchor="middle" font-size="11.5" fill="#ffedd5">Hold all 128 specialist experts (32 per chip)</text>
+
+        <defs>
+          <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#0f172a"/></marker>
+          <marker id="arrG" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#16a34a"/></marker>
+        </defs>
+      </svg>
+    </div>
+  </div>
+
+  <!-- STEP 1 & 2 -->
+  <div class="card">
+    <h2><span class="badge badge-blue">Steps 1 &amp; 2</span> Team Ratio &amp; Skipping Empty Work</h2>
+    <p>First we had to choose how many chips go to each team, and stop Expert chips from doing empty reading work.</p>
+    <div class="grid-2">
+      <div class="box box-keep">
+        <h3>What We Kept</h3>
+        <ul>
+          <li><strong>4 Attention : 4 Experts</strong> — the balanced sweet spot on 8 chips.</li>
+          <li><strong>Skip Expert Attention (<code>skipattn</code>)</strong> — Expert chips serve 0 users, so we skip their attention math completely (verified <code>0.00 ms</code> in hardware traces). Jumped speed from <strong>3,163 to 3,639 tok/s</strong>.</li>
+        </ul>
+      </div>
+      <div class="box box-drop">
+        <h3>Alternatives Tested &amp; Dropped</h3>
+        <ul>
+          <li><strong><code>2A : 6E</code> (2,737 tok/s)</strong> — only 2 reading chips caused a traffic jam for 128 incoming prompts.</li>
+          <li><strong><code>6A : 2E</code> (2,441 tok/s)</strong> — only 2 expert chips got overloaded, leaving all 6 reading chips waiting.</li>
+          <li><strong>Pairing reading chips (<code>TP=2</code>)</strong> — great for 16 users (476 ms TTFT), slower at 128 users (3,242 tok/s) due to extra syncs.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 3: TOPOLOGY -->
+  <div class="card">
+    <h2><span class="badge badge-blue">Step 3</span> Physical Chip Placement on the 2x4 TPU Grid (<code>row_snake</code>)</h2>
+    <p>The 8 TPU chips sit on a physical 2-by-4 board where only direct neighbors have fast cables. Choosing which physical chips join which team gave a huge free speedup.</p>
+    <div class="viz">
+      <svg viewBox="0 0 820 205" width="820" height="205">
+        <!-- Naive -->
+        <text x="130" y="22" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Naive (Left vs Right)</text>
+        <text x="130" y="39" text-anchor="middle" font-size="11.5" fill="#64748b">Only 2 cables between teams • 3,167 tok/s</text>
+        <!-- links -->
+        <line x1="100" y1="80" x2="160" y2="80" stroke="#16a34a" stroke-width="3" stroke-dasharray="5,4"/>
+        <line x1="100" y1="145" x2="160" y2="145" stroke="#16a34a" stroke-width="3" stroke-dasharray="5,4"/>
+        <!-- chips -->
+        <rect x="20" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="42" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A0</text>
+        <rect x="76" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="98" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A2</text>
+        <rect x="140" y="60" width="44" height="40" rx="8" fill="#ea580c"/><text x="162" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E4</text>
+        <rect x="196" y="60" width="44" height="40" rx="8" fill="#ea580c"/><text x="218" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E6</text>
+        <rect x="20" y="125" width="44" height="40" rx="8" fill="#2563eb"/><text x="42" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A1</text>
+        <rect x="76" y="125" width="44" height="40" rx="8" fill="#2563eb"/><text x="98" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A3</text>
+        <rect x="140" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="162" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E5</text>
+        <rect x="196" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="218" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E7</text>
+
+        <!-- Row -->
+        <text x="410" y="22" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Row (Left-to-Right)</text>
+        <text x="410" y="39" text-anchor="middle" font-size="11.5" fill="#dc2626">Two 4-hop diagonal jumps! • 2.28 ms ICI</text>
+        <path d="M500 88 Q410 112 320 137" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="4,4"/>
+        <path d="M500 137 Q410 112 320 88" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="4,4"/>
+        <rect x="298" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="320" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A0</text>
+        <rect x="358" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="380" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A1</text>
+        <rect x="418" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="440" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A2</text>
+        <rect x="478" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="500" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A3</text>
+        <rect x="298" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="320" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E4</text>
+        <rect x="358" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="380" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E5</text>
+        <rect x="418" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="440" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E6</text>
+        <rect x="478" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="500" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E7</text>
+
+        <!-- Row Snake -->
+        <text x="690" y="22" text-anchor="middle" font-size="13.5" font-weight="700" fill="#16a34a">Row Snake (Winner!)</text>
+        <text x="690" y="39" text-anchor="middle" font-size="11.5" fill="#16a34a">Closed 1-hop loop, 0 jumps • 1.70 ms (-25.5%)</text>
+        <!-- ring arrows -->
+        <line x1="622" y1="80" x2="636" y2="80" stroke="#0f172a" stroke-width="2.5"/>
+        <line x1="682" y1="80" x2="696" y2="80" stroke="#0f172a" stroke-width="2.5"/>
+        <line x1="742" y1="80" x2="756" y2="80" stroke="#0f172a" stroke-width="2.5"/>
+        <line x1="780" y1="100" x2="780" y2="125" stroke="#0f172a" stroke-width="2.5"/>
+        <line x1="756" y1="145" x2="742" y2="145" stroke="#0f172a" stroke-width="2.5"/>
+        <line x1="696" y1="145" x2="682" y2="145" stroke="#0f172a" stroke-width="2.5"/>
+        <line x1="636" y1="145" x2="622" y2="145" stroke="#0f172a" stroke-width="2.5"/>
+        <line x1="600" y1="125" x2="600" y2="100" stroke="#0f172a" stroke-width="2.5"/>
+        <rect x="578" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="600" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A0</text>
+        <rect x="638" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="660" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A1</text>
+        <rect x="698" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="720" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A2</text>
+        <rect x="758" y="60" width="44" height="40" rx="8" fill="#2563eb"/><text x="780" y="85" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">A3</text>
+        <rect x="578" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="600" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E7</text>
+        <rect x="638" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="660" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E6</text>
+        <rect x="698" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="720" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E5</text>
+        <rect x="758" y="125" width="44" height="40" rx="8" fill="#ea580c"/><text x="780" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">E4</text>
+      </svg>
+    </div>
+    <div class="grid-2">
+      <div class="box box-keep">
+        <h3>What We Kept</h3>
+        <ul>
+          <li><strong><code>row_snake</code></strong> — reverses the bottom row so all 8 chips form a closed 1-hop ring. Cut 48-layer network time by <strong>25.5%</strong> (and cut prefill return time by 42%).</li>
+        </ul>
+      </div>
+      <div class="box box-drop">
+        <h3>Alternatives Tested &amp; Dropped</h3>
+        <ul>
+          <li><strong><code>naive</code> (3,167 tok/s)</strong> — only 2 cables between teams.</li>
+          <li><strong><code>checkerboard</code> (3,454 tok/s)</strong> — 10 cross-team cables, but broke each team's internal ring.</li>
+          <li><strong>2D 4-step vertical send (1.88 ms)</strong> — extra syncs made it slower than <code>row_snake</code> (1.70 ms).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 4: REDUCE SCATTER -->
+  <div class="card">
+    <h2><span class="badge badge-blue">Step 4</span> Smarter Delivery: Reduce-Scatter + Packed Decode Send</h2>
+    <p>Think of 4 waiters (Attention chips) and 4 kitchens (Expert chips) serving 128 customers.</p>
+    <div class="viz">
+      <svg viewBox="0 0 820 150" width="820" height="150">
+        <rect x="16" y="14" width="372" height="122" rx="12" fill="#fff1f2" stroke="#fecdd3" stroke-width="1.5"/>
+        <text x="202" y="40" text-anchor="middle" font-size="14" font-weight="700" fill="#9f1239">Old Way: All-Reduce (Wasteful)</text>
+        <text x="202" y="68" text-anchor="middle" font-size="13" fill="#334155">Kitchens combine all 128 orders and mail</text>
+        <text x="202" y="88" text-anchor="middle" font-size="13" font-weight="700" fill="#9f1239">ALL 128 meals to ALL 8 chips</text>
+        <text x="202" y="114" text-anchor="middle" font-size="12" fill="#64748b">(Waiters throw away 3/4; kitchens throw away 100%)</text>
+
+        <rect x="432" y="14" width="372" height="122" rx="12" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1.5"/>
+        <text x="618" y="40" text-anchor="middle" font-size="14" font-weight="700" fill="#166534">New Way: Reduce-Scatter (Half Traffic)</text>
+        <text x="618" y="68" text-anchor="middle" font-size="13" fill="#334155">Kitchens combine and deliver ONLY</text>
+        <text x="618" y="88" text-anchor="middle" font-size="13" font-weight="700" fill="#166534">each waiter's own 32 meals directly</text>
+        <text x="618" y="114" text-anchor="middle" font-size="12" fill="#15803d">(Skips the broadcast step completely)</text>
+      </svg>
+    </div>
+    <div class="grid-2">
+      <div class="box box-keep">
+        <h3>What We Kept</h3>
+        <ul>
+          <li><strong>Reduce-Scatter return</strong> — halves return traffic.</li>
+          <li><strong>Packed decode send</strong> — bundles tokens, expert IDs, and weights into 1 send on decode (cut decode send time by <strong>61%</strong>), while keeping 128-lane TPU alignment on prefill.</li>
+        </ul>
+      </div>
+      <div class="box box-drop">
+        <h3>Alternatives Tested &amp; Dropped</h3>
+        <ul>
+          <li><strong>All-to-All</strong> — with 8 experts per token across 4 kitchens, ~90% of tokens hit all 4 kitchens anyway, moving more bytes than Reduce-Scatter.</li>
+          <li><strong>XLA async collective flags (3,180 tok/s)</strong> — regressed by -12.9%.</li>
+          <li><strong>Separate 4-chip meshes (<code>device_put</code>)</strong> — 26.5 ms/step host overhead (slower than a whole step).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 5: INT8 -->
+  <div class="card">
+    <h2><span class="badge badge-orange">Step 5</span> 8-Bit Expert Weights (<code>INT8</code>)</h2>
+    <p>Putting all 128 experts on 4 chips instead of 8 doubled the memory each Expert chip had to read every step (14.5 GB vs 7.25 GB). Compressing expert weights from 16-bit (<code>BF16</code>) to 8-bit (<code>INT8</code>) brought each Expert chip right back down to <strong>7.25 GB</strong> and freed +54 GB of conversation memory.</p>
+    <div class="grid-2">
+      <div class="box box-keep">
+        <h3>What We Kept</h3>
+        <ul>
+          <li><strong><code>INT8</code> experts</strong> — cut expert math time by <strong>37%</strong>, jumping AFD to <strong>3,893 tok/s</strong>.</li>
+          <li><strong>Fair baseline</strong> — we applied the exact same INT8 weights to colocated (<code>sglang_dp4_int8</code>, 4,284 tok/s) so our comparison stays apples-to-apples.</li>
+        </ul>
+      </div>
+      <div class="box box-drop">
+        <h3>Alternatives Considered &amp; Skipped</h3>
+        <ul>
+          <li><strong>Naive 4-bit (<code>INT4</code>)</strong> — would halve weight reads again, but risks noticeable accuracy loss without special training.</li>
+          <li><strong>FP8 conversation memory (<code>fp8_e4m3</code> KV)</strong> — unsupported in this <code>sglang-jax</code> container.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 6: PING PONG -->
+  <div class="card">
+    <h2><span class="badge badge-green">Step 6</span> True Simultaneous Overlap (<code>Ping-Pong</code>)</h2>
+    <p>Without overlap, one team always sits idle waiting for the other. With Ping-Pong, we split each reading chip's users into two halves (<strong>M0</strong> and <strong>M1</strong>) so both teams run at the exact same time.</p>
+    <div class="viz">
+      <svg viewBox="0 0 820 190" width="820" height="190">
+        <!-- Serial -->
+        <text x="16" y="24" font-size="13" font-weight="700" fill="#64748b">BEFORE: Serial AFD (Teams take turns)</text>
+        <text x="16" y="54" font-size="12" font-weight="600" fill="#2563eb">Attention</text>
+        <rect x="92" y="36" width="150" height="26" rx="6" fill="#2563eb"/><text x="167" y="53" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Read All (L0)</text>
+        <rect x="248" y="36" width="210" height="26" rx="6" fill="#e2e8f0" stroke="#cbd5e1"/><text x="353" y="53" text-anchor="middle" font-size="11" fill="#64748b">idle waiting...</text>
+        <rect x="464" y="36" width="150" height="26" rx="6" fill="#2563eb"/><text x="539" y="53" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Read All (L1)</text>
+        <rect x="620" y="36" width="180" height="26" rx="6" fill="#e2e8f0" stroke="#cbd5e1"/><text x="710" y="53" text-anchor="middle" font-size="11" fill="#64748b">idle waiting...</text>
+
+        <text x="16" y="86" font-size="12" font-weight="600" fill="#ea580c">Experts</text>
+        <rect x="92" y="68" width="150" height="26" rx="6" fill="#e2e8f0" stroke="#cbd5e1"/><text x="167" y="85" text-anchor="middle" font-size="11" fill="#64748b">idle waiting...</text>
+        <rect x="248" y="68" width="210" height="26" rx="6" fill="#ea580c"/><text x="353" y="85" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Run Experts (L0)</text>
+        <rect x="464" y="68" width="150" height="26" rx="6" fill="#e2e8f0" stroke="#cbd5e1"/><text x="539" y="85" text-anchor="middle" font-size="11" fill="#64748b">idle waiting...</text>
+        <rect x="620" y="68" width="180" height="26" rx="6" fill="#ea580c"/><text x="710" y="85" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Run Experts (L1)</text>
+
+        <!-- Ping-Pong -->
+        <text x="16" y="122" font-size="13" font-weight="700" fill="#16a34a">AFTER: Ping-Pong AFD (Both teams work at the exact same time!)</text>
+        <text x="16" y="150" font-size="12" font-weight="600" fill="#2563eb">Attention</text>
+        <rect x="92" y="132" width="115" height="26" rx="6" fill="#2563eb"/><text x="149" y="149" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Read M0 (L0)</text>
+        <rect x="213" y="132" width="130" height="26" rx="6" fill="#3b82f6"/><text x="278" y="149" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Read M1 (L0)</text>
+        <rect x="349" y="132" width="130" height="26" rx="6" fill="#2563eb"/><text x="414" y="149" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Read M0 (L1)</text>
+        <rect x="485" y="132" width="130" height="26" rx="6" fill="#3b82f6"/><text x="550" y="149" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">Read M1 (L1)</text>
+
+        <text x="16" y="180" font-size="12" font-weight="600" fill="#ea580c">Experts</text>
+        <rect x="92" y="162" width="115" height="26" rx="6" fill="#e2e8f0" stroke="#cbd5e1"/><text x="149" y="179" text-anchor="middle" font-size="11" fill="#64748b">startup</text>
+        <rect x="213" y="162" width="130" height="26" rx="6" fill="#ea580c"/><text x="278" y="179" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">MoE M0 (L0)</text>
+        <rect x="349" y="162" width="130" height="26" rx="6" fill="#f97316"/><text x="414" y="179" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">MoE M1 (L0)</text>
+        <rect x="485" y="162" width="130" height="26" rx="6" fill="#ea580c"/><text x="550" y="179" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">MoE M0 (L1)</text>
+      </svg>
+    </div>
+    <div class="grid-2">
+      <div class="box box-keep">
+        <h3>Breakthrough Fix</h3>
+        <ul>
+          <li><strong>First draft failed (321 tok/s):</strong> Passing all 48 memory layers into one giant block broke in-place TPU memory updates, forcing 302 ms of memory copies every step.</li>
+          <li><strong>Per-layer pipeline fix:</strong> Stepping layer-by-layer dropped memory copies <strong>263x</strong> (302 ms to 1.1 ms), cut Attention idle wait by <strong>59%</strong>, and jumped AFD to <strong>4,225 tok/s</strong>.</li>
+        </ul>
+      </div>
+      <div class="box box-drop">
+        <h3>Other Ideas Tested &amp; Ruled Out</h3>
+        <ul>
+          <li><strong>Direct scatter-add unpack (<code>AFD_FAST_UNPERMUTE</code>):</strong> Slower on TPU (3,373 tok/s) because 8 experts writing to the same token row stall atomic HBM updates.</li>
+          <li><strong><code>FusedEPMoEV2</code> kernel:</strong> <code>sglang-jax</code> explicitly rejects <code>Qwen3MoeForCausalLM</code> at startup.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- WHAT IS NEXT -->
+  <div class="card">
+    <h2>Next Directions (Beyond 8 Chips)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Direction</th>
+          <th>Why It Matters</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Multi-host <code>v6e-16</code> (<code>12A:4E</code> / <code>8A:8E</code>)</strong></td>
+          <td>Scales Attention to 75% of chips on a 4x4 wraparound torus while keeping the same 4 Expert chips.</td>
+        </tr>
+        <tr>
+          <td><strong>Custom Pallas ICI RDMA (<code>make_async_remote_copy</code>)</strong></td>
+          <td>Overlaps the remaining 3.2 ms/step Ping-Pong collective transfer behind compute (+20% to +30% decode upside).</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+</body>
+</html>
