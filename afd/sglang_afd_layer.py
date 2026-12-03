@@ -10,12 +10,23 @@ def order_devices_2x4_for_afd(devices, n_attn: int, layout: str = "row"):
     if layout == "naive":
         return list(devices)
     coords = [getattr(d, "coords", None) for d in devices]
-    if len(devices) != 8 or any(c is None or len(c) < 2 for c in coords):
+    if len(devices) not in (8, 16) or any(c is None or len(c) < 2 for c in coords):
         return list(devices)
 
     xs = sorted({c[0] for c in coords})
     ys = sorted({c[1] for c in coords})
-    if not ((len(xs) == 2 and len(ys) == 4) or (len(xs) == 4 and len(ys) == 2)):
+    if len(devices) == 16 and len(xs) == 4 and len(ys) == 4:
+        def key16(d):
+            return (xs.index(d.coords[0]), ys.index(d.coords[1]))
+
+        rows = []
+        for r in range(4):
+            row_devs = sorted([d for d in devices if key16(d)[0] == r], key=lambda d: key16(d)[1])
+            if layout == "row_snake" and r % 2 == 1:
+                row_devs = list(reversed(row_devs))
+            rows.extend(row_devs)
+        return rows
+    if len(devices) != 8 or not ((len(xs) == 2 and len(ys) == 4) or (len(xs) == 4 and len(ys) == 2)):
         return list(devices)
 
     short_axis = 0 if len(xs) == 2 else 1

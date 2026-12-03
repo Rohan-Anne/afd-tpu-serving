@@ -83,7 +83,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
 
         mesh = self.layers[0].mesh
         n_total = mesh.shape["data"]
-        if n_total != 8 or mesh.shape["tensor"] != 1 or n_attn >= n_total:
+        if n_total not in (8, 16) or mesh.shape["tensor"] != 1 or n_attn >= n_total:
             return orig_model_call(self, forward_batch, token_to_kv_pool)
 
         if any(not layer.is_moe_layer or layer.use_fused for layer in self.layers):
