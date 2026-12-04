@@ -1,0 +1,300 @@
+{
+  "decode/plugins/profile/2026_12_04_16_17_46/rohananne-spot-asia-south1-c.trace.json.gz": {
+    "trace_file": "/opt/afd/profile/sglang_dp4_int8/decode/plugins/profile/2026_12_04_16_17_46/rohananne-spot-asia-south1-c.trace.json.gz",
+    "chips": {
+      "/device:TPU:0": {
+        "categories_ms": {
+          "other": 72.734,
+          "all_gather": 8.636,
+          "moe_gmm": 7.332,
+          "attention_rpa": 5.249,
+          "all_reduce": 1.868,
+          "copy_dma": 0.259
+        },
+        "top_ops_ms": [
+          [
+            "jit_jitted_run_model(17722349473986033852)",
+            47.312
+          ],
+          [
+            "barrier-cores",
+            2.015
+          ],
+          [
+            "fusion.290",
+            1.058
+          ],
+          [
+            "jit_resolve_future_token_ids(14184246856291858664)",
+            0.452
+          ],
+          [
+            "psum.372",
+            0.275
+          ],
+          [
+            "jit_jitted_sampler(14727353331794754545)",
+            0.267
+          ],
+          [
+            "psum.344",
+            0.26
+          ],
+          [
+            "psum.368",
+            0.233
+          ],
+          [
+            "psum.341",
+            0.231
+          ],
+          [
+            "all-reduce",
+            0.23
+          ],
+          [
+            "psum.343",
+            0.225
+          ],
+          [
+            "psum.347",
+            0.218
+          ],
+          [
+            "psum.353",
+            0.199
+          ],
+          [
+            "psum.338",
+            0.198
+          ],
+          [
+            "psum.340",
+            0.197
+          ]
+        ]
+      },
+      "/device:TPU:7": {
+        "categories_ms": {
+          "other": 68.952,
+          "moe_gmm": 8.874,
+          "all_gather": 8.701,
+          "attention_rpa": 5.279,
+          "all_reduce": 1.791,
+          "copy_dma": 0.258
+        },
+        "top_ops_ms": [
+          [
+            "jit_jitted_run_model(17722349473986033852)",
+            46.448
+          ],
+          [
+            "fusion.290",
+            1.059
+          ],
+          [
+            "barrier-cores",
+            0.788
+          ],
+          [
+            "jit_jitted_sampler(14727353331794754545)",
+            0.277
+          ],
+          [
+            "psum.347",
+            0.237
+          ],
+          [
+            "jit_resolve_future_token_ids(14184246856291858664)",
+            0.215
+          ],
+          [
+            "psum.336",
+            0.212
+          ],
+          [
+            "psum.353",
+            0.209
+          ],
+          [
+            "psum.339",
+            0.207
+          ],
+          [
+            "psum.343",
+            0.204
+          ],
+          [
+            "psum.338",
+            0.191
+          ],
+          [
+            "conditional.7",
+            0.174
+          ],
+          [
+            "psum.349",
+            0.169
+          ],
+          [
+            "psum.382",
+            0.163
+          ],
+          [
+            "psum.352",
+            0.157
+          ]
+        ]
+      }
+    }
+  },
+  "prefill/plugins/profile/2026_12_04_16_17_37/rohananne-spot-asia-south1-c.trace.json.gz": {
+    "trace_file": "/opt/afd/profile/sglang_dp4_int8/prefill/plugins/profile/2026_12_04_16_17_37/rohananne-spot-asia-south1-c.trace.json.gz",
+    "chips": {
+      "/device:TPU:0": {
+        "categories_ms": {
+          "other": 1246.824,
+          "moe_gmm": 59.237,
+          "all_gather": 57.534,
+          "attention_rpa": 18.715,
+          "all_reduce": 12.948,
+          "copy_dma": 11.077
+        },
+        "top_ops_ms": [
+          [
+            "jit_jitted_run_model(6175128266685925158)",
+            582.083
+          ],
+          [
+            "jit_jitted_run_model(2796022532152395474)",
+            120.589
+          ],
+          [
+            "gather_fusion.53",
+            4.142
+          ],
+          [
+            "gather_fusion.52",
+            4.141
+          ],
+          [
+            "gather_fusion.65",
+            4.14
+          ],
+          [
+            "gather_fusion.89",
+            4.138
+          ],
+          [
+            "gather_fusion.56",
+            4.138
+          ],
+          [
+            "gather_fusion.50",
+            4.137
+          ],
+          [
+            "gather_fusion.55",
+            4.136
+          ],
+          [
+            "gather_fusion.59",
+            4.135
+          ],
+          [
+            "gather_fusion.74",
+            4.135
+          ],
+          [
+            "gather_fusion.81",
+            4.135
+          ],
+          [
+            "gather_fusion.51",
+            4.134
+          ],
+          [
+            "gather_fusion.79",
+            4.133
+          ],
+          [
+            "gather_fusion.60",
+            4.133
+          ]
+        ]
+      },
+      "/device:TPU:7": {
+        "categories_ms": {
+          "other": 1246.623,
+          "moe_gmm": 65.342,
+          "all_gather": 54.941,
+          "attention_rpa": 15.118,
+          "all_reduce": 12.914,
+          "copy_dma": 11.082
+        },
+        "top_ops_ms": [
+          [
+            "jit_jitted_run_model(6175128266685925158)",
+            582.078
+          ],
+          [
+            "jit_jitted_run_model(2796022532152395474)",
+            120.477
+          ],
+          [
+            "gather_fusion.53",
+            4.138
+          ],
+          [
+            "gather_fusion.52",
+            4.138
+          ],
+          [
+            "gather_fusion.51",
+            4.136
+          ],
+          [
+            "gather_fusion.50",
+            4.136
+          ],
+          [
+            "gather_fusion.89",
+            4.135
+          ],
+          [
+            "gather_fusion.61",
+            4.135
+          ],
+          [
+            "gather_fusion.58",
+            4.134
+          ],
+          [
+            "gather_fusion.54",
+            4.134
+          ],
+          [
+            "gather_fusion.69",
+            4.134
+          ],
+          [
+            "gather_fusion.65",
+            4.133
+          ],
+          [
+            "gather_fusion.66",
+            4.133
+          ],
+          [
+            "gather_fusion.96",
+            4.133
+          ],
+          [
+            "gather_fusion.55",
+            4.133
+          ]
+        ]
+      }
+    }
+  }
+}

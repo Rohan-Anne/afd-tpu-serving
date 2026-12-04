@@ -119,6 +119,7 @@ def install_afd_patches(
     pingpong: bool = False,
     skip_exp_lmhead: bool = False,
     rpa_bkv: int = 0,
+    rdma: bool = False,
 ) -> None:
     global _INSTALLED
     if _INSTALLED:
@@ -143,7 +144,7 @@ def install_afd_patches(
         f"AFD_PATCH_ACTIVE pid={os.getpid()} n_attn={n_attn} attn_tp={attn_tp} "
         f"n_attn_dp={n_attn_dp} layout={layout} skip_exp_attn={skip_exp_attn} "
         f"rs_combine={rs_combine} int8_experts={int8_experts} pingpong={pingpong} "
-        f"skip_exp_lmhead={skip_exp_lmhead} rpa_bkv={rpa_bkv}",
+        f"skip_exp_lmhead={skip_exp_lmhead} rpa_bkv={rpa_bkv} rdma={rdma}",
         flush=True,
     )
 
@@ -480,7 +481,7 @@ def install_afd_patches(
     if pingpong and attn_tp == 1:
         from sglang_pingpong import install_pingpong_patch
 
-        install_pingpong_patch(qwen3_mod, fa_mod, n_attn)
+        install_pingpong_patch(qwen3_mod, fa_mod, n_attn, rdma=rdma)
 
 
 def install_from_env(default_n_attn: int = 0) -> None:
@@ -498,6 +499,7 @@ def install_from_env(default_n_attn: int = 0) -> None:
         pingpong=os.environ.get("AFD_PINGPONG", "0") == "1",
         skip_exp_lmhead=os.environ.get("AFD_SKIP_EXP_LMHEAD", "0") == "1",
         rpa_bkv=int(os.environ.get("AFD_RPA_BKV", "0")),
+        rdma=os.environ.get("AFD_RDMA", "0") == "1",
     )
 
 

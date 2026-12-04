@@ -8,7 +8,9 @@ from jax.sharding import NamedSharding, PartitionSpec as P
 from launch_sglang_afd import run_local_expert
 
 
-def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
+def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int, rdma: bool = False):
+    if rdma:
+        import rdma_exchange
     orig_model_call = qwen3_mod.QWen3MoeModel.__call__
 
     def _rms_norm(x, scale, eps):
@@ -120,11 +122,23 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
         def vary(x):
             return lax.pcast(x, ("data",), to="varying")
 
-        def pack_and_gather(hp, tw, ti):
+        # RDMA call sites: prologue dispatch 2, dispatch 0, combine 1, epilogue
+        # combine 3, so no two consecutive calls share a barrier semaphore.
+        topo = dict(axis="data", n_attn=n_attn, n_total=n_total)
+
+        def pack_and_gather(hp, tw, ti, cid=0):
             packed = jnp.concatenate([hp, tw, ti.astype(dtype)], axis=-1)
-            return lax.all_gather(packed, "data", tiled=False)[:n_attn].reshape(
-                n_attn * half, d + 2 * k_top
-            )
+            if rdma:
+                gathered = rdma_exchange.dispatch(packed, collective_id=cid, **topo)
+            else:
+                gathered = lax.all_gather(packed, "data", tiled=False)[:n_attn]
+            return gathered.reshape(n_attn * half, d + 2 * k_top)
+
+        def combine_to_attn(m_full, cid=1):
+            if rdma:
+                partial = m_full[: n_attn * half].reshape(n_attn, half, d)
+                return rdma_exchange.combine(partial, collective_id=cid, **topo)
+            return lax.psum_scatter(m_full, "data", scatter_dimension=0, tiled=True)
 
         def unpack_gathered(ag):
             h_r = ag[:, :d]
@@ -132,7 +146,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
             ids_r = ag[:, d + k_top :].astype(jnp.int32)
             return h_r, w_r, ids_r
 
-        p_ag = p_none
+        p_ag = p_data_2d if rdma else p_none
 
         def split_meta(h_loc, pos_loc, seq_loc, pages_loc, cu_q_loc, cu_kv_loc, dist_loc):
             h0, h1 = h_loc[:half], h_loc[half:]
@@ -233,7 +247,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                 lambda kv: (zero_h, zero_h, zero_w, zero_ids, kv),
                 operand=kv_in,
             )
-            return res, pack_and_gather(hp, tw, ti), kv_mid
+            return res, pack_and_gather(hp, tw, ti, cid=2), kv_mid
 
         cur_res0, cur_ag, cur_kv_mid = shard_map(
             prologue_fn,
@@ -279,7 +293,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                     is_attn, branch_a1, branch_m0, operand=kv_in
                 )
                 ag_next = pack_and_gather(hp1, tw1, ti1)
-                m0_out = lax.psum_scatter(m0_full, "data", scatter_dimension=0, tiled=True)
+                m0_out = combine_to_attn(m0_full)
                 h0_next = lax.cond(is_attn, lambda p: p[0] + p[1], lambda p: p[0], (res0_in, m0_out))
                 return res1, h0_next, ag_next, kv_done
 
@@ -327,7 +341,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                         is_attn, branch_a0, branch_m1, operand=kv_in
                     )
                     ag_next = pack_and_gather(hp0_n, tw0_n, ti0_n)
-                    m1_out = lax.psum_scatter(m1_full, "data", scatter_dimension=0, tiled=True)
+                    m1_out = combine_to_attn(m1_full)
                     h1_next = lax.cond(is_attn, lambda p: p[0] + p[1], lambda p: p[0], (res1_in, m1_out))
                     return res0_n, h1_next, ag_next, kv_m
 
@@ -355,7 +369,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                         return jnp.concatenate([m1, pad], axis=0)
 
                     m1_full = lax.cond(is_attn, lambda _: zero_full, branch_m1, operand=None)
-                    m1_out = lax.psum_scatter(m1_full, "data", scatter_dimension=0, tiled=True)
+                    m1_out = combine_to_attn(m1_full, cid=3)
                     h1_done = lax.cond(is_attn, lambda p: p[0] + p[1], lambda p: p[0], (res1_in, m1_out))
                     return jnp.concatenate([h0_in, h1_done], axis=0)
 

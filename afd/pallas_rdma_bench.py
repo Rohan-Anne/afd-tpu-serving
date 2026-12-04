@@ -38,128 +38,27 @@ N_ATTN = 4
 N_DEV = 8
 
 
-def build(design, half, d, k, interpret):
+def build(design, half, d, k):
     import jax
     import jax.numpy as jnp
     import numpy as np
     from jax import lax
-    from jax.experimental import pallas as pl
-    from jax.experimental.pallas import tpu as pltpu
     from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rdma_exchange as rx
     from sglang_afd_layer import order_devices_2x4_for_afd
 
     devices = order_devices_2x4_for_afd(jax.devices(), N_ATTN, layout="row_snake")
     mesh = Mesh(np.array(devices), ("x",))
-    attn = list(range(N_ATTN))
-    experts = list(range(N_ATTN, N_DEV))
-    width = d + 2 * k
     dtype = jnp.bfloat16
-    extra = {"interpret": pltpu.InterpretParams()} if interpret else {}
-    hbm = pl.BlockSpec(memory_space=pl.ANY)
+    topo = dict(axis="x", n_attn=N_ATTN, n_total=N_DEV)
 
-    def peer_barrier(is_attn):
-        sem = pltpu.get_barrier_semaphore()
+    def pallas_dispatch(h):
+        return rx.dispatch(h, collective_id=0, **topo)
 
-        @pl.when(is_attn)
-        def _():
-            for e in experts:
-                pl.semaphore_signal(sem, 1, device_id={"x": e})
-
-        @pl.when(jnp.logical_not(is_attn))
-        def _():
-            for a in attn:
-                pl.semaphore_signal(sem, 1, device_id={"x": a})
-
-        pl.semaphore_wait(sem, len(experts))
-
-    def dispatch_kernel(x_ref, o_ref, send_sems, recv_sems):
-        me = lax.axis_index("x")
-        is_attn = me < N_ATTN
-        peer_barrier(is_attn)
-
-        @pl.when(is_attn)
-        def _():
-            copies = [
-                pltpu.make_async_remote_copy(
-                    x_ref, o_ref.at[me], send_sems.at[j], recv_sems.at[me], device_id={"x": e}
-                )
-                for j, e in enumerate(experts)
-            ]
-            for c in copies:
-                c.start()
-            for c in copies:
-                c.wait_send()
-
-        @pl.when(jnp.logical_not(is_attn))
-        def _():
-            for a in attn:
-                pltpu.make_async_remote_copy(
-                    x_ref, o_ref.at[a], send_sems.at[0], recv_sems.at[a], device_id={"x": a}
-                ).wait_recv()
-
-    def combine_kernel(p_ref, o_ref, send_sems, recv_sems):
-        me = lax.axis_index("x")
-        is_attn = me < N_ATTN
-        peer_barrier(is_attn)
-        j = me - N_ATTN
-
-        @pl.when(jnp.logical_not(is_attn))
-        def _():
-            copies = [
-                pltpu.make_async_remote_copy(
-                    p_ref.at[a], o_ref.at[j], send_sems.at[a], recv_sems.at[j], device_id={"x": a}
-                )
-                for a in attn
-            ]
-            for c in copies:
-                c.start()
-            for c in copies:
-                c.wait_send()
-
-        @pl.when(is_attn)
-        def _():
-            for jj in range(len(experts)):
-                pltpu.make_async_remote_copy(
-                    p_ref.at[0], o_ref.at[jj], send_sems.at[0], recv_sems.at[jj], device_id={"x": experts[jj]}
-                ).wait_recv()
-
-    def barrier_kernel(x_ref, o_ref):
-        peer_barrier(lax.axis_index("x") < N_ATTN)
-
-    sems = [pltpu.SemaphoreType.DMA((N_ATTN,)), pltpu.SemaphoreType.DMA((N_ATTN,))]
-
-    pallas_dispatch = pl.pallas_call(
-        dispatch_kernel,
-        out_shape=jax.ShapeDtypeStruct((N_ATTN, half, width), dtype),
-        in_specs=[hbm],
-        out_specs=hbm,
-        scratch_shapes=sems,
-        compiler_params=pltpu.CompilerParams(collective_id=0),
-        **extra,
-    )
-    pallas_combine_raw = pl.pallas_call(
-        combine_kernel,
-        out_shape=jax.ShapeDtypeStruct((len(experts), half, d), dtype),
-        in_specs=[hbm],
-        out_specs=hbm,
-        scratch_shapes=sems,
-        compiler_params=pltpu.CompilerParams(collective_id=1),
-        **extra,
-    )
-    barrier_calls = [
-        pl.pallas_call(
-            barrier_kernel,
-            out_shape=jax.ShapeDtypeStruct((half, width), dtype),
-            in_specs=[hbm],
-            out_specs=hbm,
-            input_output_aliases={0: 0},
-            compiler_params=pltpu.CompilerParams(collective_id=cid),
-            **extra,
-        )
-        for cid in (0, 1)
-    ]
+    def pallas_combine(partial):
+        return rx.combine(partial, collective_id=1, **topo)
 
     def xla_dispatch(h):
         return lax.all_gather(h, "x", tiled=False)[:N_ATTN]
@@ -167,9 +66,6 @@ def build(design, half, d, k, interpret):
     def xla_combine(partial):
         full = jnp.concatenate([partial.reshape(N_ATTN * half, d), jnp.zeros((N_ATTN * half, d), dtype)], axis=0)
         return lax.psum_scatter(full, "x", scatter_dimension=0, tiled=True)
-
-    def pallas_combine(partial):
-        return pallas_combine_raw(partial).astype(jnp.float32).sum(axis=0).astype(dtype)
 
     dispatch, combine = {
         "xla": (xla_dispatch, xla_combine),
@@ -183,7 +79,7 @@ def build(design, half, d, k, interpret):
         me = lax.axis_index("x")
         is_attn = me < N_ATTN
         if design == "barrier_only":
-            return barrier_calls[1](barrier_calls[0](h))
+            return rx.barrier(rx.barrier(h, collective_id=0, **topo), collective_id=1, **topo)
         recv = dispatch(h)
         scale = (me - N_ATTN + 1).astype(dtype) * jnp.asarray(0.125, dtype)
         partial = jnp.where(is_attn, jnp.zeros((N_ATTN, half, d), dtype), recv[:, :, :d] * scale)
@@ -235,7 +131,7 @@ def run_child(args):
     for half in args.halves:
         row = {"design": args.design, "half": half, "d": args.hidden, "k": args.topk}
         try:
-            make_loop, probe_fn, sharding, coords = build(args.design, half, args.hidden, args.topk, args.interpret)
+            make_loop, probe_fn, sharding, coords = build(args.design, half, args.hidden, args.topk)
             row["coords"] = coords
             width = args.hidden + 2 * args.topk
             h_np = rng.standard_normal((N_DEV, half, width), dtype=np.float32)
@@ -329,6 +225,7 @@ def main():
     args.halves = [int(x) for x in args.halves.split(",")]
     args.designs = args.designs.split(",")
     if args.interpret:
+        os.environ["AFD_RDMA_INTERPRET"] = "1"
         os.environ.setdefault("JAX_PLATFORMS", "cpu")
         os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + f" --xla_force_host_platform_device_count={N_DEV}"
     if args.child:
