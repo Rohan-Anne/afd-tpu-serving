@@ -156,41 +156,48 @@
     <div class="viz" style="padding: 20px 22px;">
       <div class="bar-row">
         <div>1. Initial AFD (<code>4A:4E</code>)</div>
-        <div class="bar-track"><div class="bar-fill" style="width: 73.8%"></div></div>
+        <div class="bar-track"><div class="bar-fill" style="width: 72.0%"></div></div>
         <div class="bar-val">3,163</div>
       </div>
       <div class="bar-row">
         <div>2. + Skip Expert Attention + <code>row</code></div>
-        <div class="bar-track"><div class="bar-fill" style="width: 84.9%"></div></div>
+        <div class="bar-track"><div class="bar-fill" style="width: 82.9%"></div></div>
         <div class="bar-val">3,639</div>
       </div>
       <div class="bar-row">
         <div>3. + Reduce-Scatter return</div>
-        <div class="bar-track"><div class="bar-fill" style="width: 85.9%"></div></div>
+        <div class="bar-track"><div class="bar-fill" style="width: 83.8%"></div></div>
         <div class="bar-val">3,678</div>
       </div>
       <div class="bar-row">
         <div>4. + <code>row_snake</code> + INT8 experts</div>
-        <div class="bar-track"><div class="bar-fill" style="width: 90.9%"></div></div>
+        <div class="bar-track"><div class="bar-fill" style="width: 88.7%"></div></div>
         <div class="bar-val">3,893</div>
       </div>
       <div class="bar-row">
-        <div><strong>5. + Ping-Pong Overlap (Ours)</strong></div>
-        <div class="bar-track"><div class="bar-fill win" style="width: 98.6%"></div></div>
-        <div class="bar-val" style="color: var(--green);">4,225</div>
+        <div>5. + Ping-Pong Overlap</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 96.2%"></div></div>
+        <div class="bar-val">4,225</div>
+      </div>
+      <div class="bar-row">
+        <div><strong>6. + Request-assignment fix + Pallas RDMA exchange</strong></div>
+        <div class="bar-track"><div class="bar-fill win" style="width: 100%"></div></div>
+        <div class="bar-val" style="color: var(--green);">4,391</div>
       </div>
       <div class="bar-row" style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed #cbd5e1;">
         <div>Colocated Baseline (INT8)</div>
-        <div class="bar-track"><div class="bar-fill base" style="width: 100%"></div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width: 97.6%"></div></div>
         <div class="bar-val">4,284</div>
       </div>
     </div>
+    <p>Steps 1 to 5 are single runs before the request-assignment fix. Step 6 is the mean of 3 repeats from run <code>20261204-120312</code>, where colocated measured 4,280 on the same VM.</p>
   </div>
 
   <!-- HEAD-TO-HEAD ACROSS CONCURRENCIES & PROMPT LENGTHS -->
   <div class="card">
     <h2>AFD vs Colocated Across Workloads <span class="badge badge-green">INT8 vs INT8</span></h2>
     <p>Green cells show where our best AFD (<code>Ping-Pong INT8</code>) beats colocated (<code>DP4 INT8</code>).</p>
+    <p><strong>Dec 4 update:</strong> the AFD numbers below were measured before the request-assignment fix. Re-measured with the fix and the Pallas RDMA exchange (mean of 3 repeats, same VM): 1K/256 at 16 users 1,360 vs 1,271 colocated (+7.0%), at 128 users 4,391 vs 4,280 (+2.6%); 256/1K at 64 users 5,553 vs 5,828 (-4.7%), at 128 users 9,036 vs 10,343 (-12.6%). Full table in <code>afd_all_results.html</code>, table 0.</p>
 
     <table>
       <thead>
@@ -562,7 +569,7 @@
         </tr>
         <tr>
           <td><strong>Custom Pallas ICI RDMA (<code>make_async_remote_copy</code>)</strong></td>
-          <td>Overlaps the remaining 3.2 ms/step Ping-Pong collective transfer behind compute (+20% to +30% decode upside).</td>
+          <td>Built (Dec 4, <code>AFD_RDMA=1</code>): one decode exchange drops from 21.6 us to 9.0 us, and serving throughput rises 3 to 8% over Ping-Pong. Remaining: the peer barrier (5 of the 9 us), contention on non-neighbor routes at larger batches, and overlap with 3+ micro-batches.</td>
         </tr>
       </tbody>
     </table>

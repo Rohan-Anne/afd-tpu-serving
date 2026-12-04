@@ -1,5 +1,7 @@
 # AFD profiling report: per-layer bottlenecks of attention-FFN disaggregation
 
+> Profiles AFD v1 on vLLM, which the sglang-jax version in [AFD.md](AFD.md) replaced. Its numbers describe v1, and its fix order is historical.
+
 **Qwen3-30B-A3B, 8×TPU v6e, vLLM + vllm-torchtpu. CS 5470 Team 27.**
 
 This report profiles one MoE layer of attention-FFN disaggregation (AFD) and

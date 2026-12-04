@@ -2,13 +2,14 @@
 
 CS 5470 Team 27 (Charlie Xue, Akhil Chilaka, Rohan Anne, Jerry Ji). We compare
 colocated serving of Qwen3-30B-A3B with attention-FFN disaggregation (AFD), where
-attention and experts run on separate TPU chips, using vLLM with the
-vllm-torchtpu backend on 8 TPU v6e chips.
+attention and experts run on separate TPU chips, on 8 TPU v6e chips. The
+colocated baseline and the first AFD version use vLLM with the vllm-torchtpu
+backend. The current AFD version and its comparison use sglang-jax.
 
 | Document | Contents |
 |---|---|
 | [BASELINE.md](BASELINE.md) | Colocated baseline: how to run it, settings, results, problems hit, VM time |
-| [AFD.md](AFD.md) | AFD design, how to run it, what works on TPU and what does not, first results |
+| [AFD.md](AFD.md) | AFD now (sglang-jax, RDMA exchange) against colocated, and the earlier vLLM version |
 | [results/README.md](results/README.md) | Which run each result file came from |
 | `poster/` | Midpoint poster (`poster.pdf`), its figures and the scripts that make them |
 

@@ -53,9 +53,59 @@
   <h1>AFD on 8x TPU v6e — Complete Results</h1>
   <p class="sub">Model: <strong>Qwen/Qwen3-30B-A3B</strong> (48 layers, 128 experts, top-8) • Runtime: <code>sglang-jax:v0.1.0rc0</code> • All rows: 0 failed requests, <code>AFD_VERIFY_OK</code>.</p>
 
+  <!-- TABLE 0: DEC 4 UPDATE -->
+  <div class="card">
+    <h2>0. Update (Dec 4): Scheduler Fix + Pallas RDMA Exchange vs Fair Colocated (DP4 INT8)</h2>
+    <p class="sub">Run <code>20261204-120312</code>, all modes on one VM, mean of 3 repeats (<code>results/afd_rdma_rerun/</code>). Both AFD columns include the request-assignment fix in <code>afd/launch_sglang_afd.py</code>; the old assignment could put a request on a full attention rank, where it waited and then decoded alone. <strong>AFD numbers in tables 1 and 2 were measured before this fix</strong>; colocated numbers are unaffected.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Workload</th>
+          <th class="num">Users</th>
+          <th class="num">AFD + RDMA tok/s</th>
+          <th class="num">AFD Ping-Pong tok/s</th>
+          <th class="num">Coloc tok/s</th>
+          <th class="num">RDMA vs Coloc</th>
+          <th class="num">RDMA TTFT</th>
+          <th class="num">Coloc TTFT</th>
+          <th class="num">RDMA TPOT</th>
+          <th class="num">Ping-Pong TPOT</th>
+          <th class="num">Coloc TPOT</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1K / 256</td><td class="num">16</td>
+          <td class="num win">1,360</td><td class="num">1,322</td><td class="num">1,271</td><td class="num win">+7.0%</td>
+          <td class="num win">669 ms</td><td class="num">705 ms</td>
+          <td class="num win">9.19 ms</td><td class="num">9.46 ms</td><td class="num">9.87 ms</td>
+        </tr>
+        <tr>
+          <td>1K / 256</td><td class="num">128</td>
+          <td class="num win">4,391</td><td class="num">4,210</td><td class="num">4,280</td><td class="num win">+2.6%</td>
+          <td class="num win">2,605 ms</td><td class="num">2,805 ms</td>
+          <td class="num">18.96 ms</td><td class="num">20.18 ms</td><td class="num">18.94 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">64</td>
+          <td class="num">5,553</td><td class="num">5,121</td><td class="num">5,828</td><td class="num bad">-4.7%</td>
+          <td class="num">635 ms</td><td class="num">633 ms</td>
+          <td class="num">10.92 ms</td><td class="num">11.90 ms</td><td class="num">10.37 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">128</td>
+          <td class="num">9,036</td><td class="num">8,393</td><td class="num">10,343</td><td class="num bad">-12.6%</td>
+          <td class="num win">921 ms</td><td class="num">942 ms</td>
+          <td class="num">13.26 ms</td><td class="num">14.39 ms</td><td class="num">11.45 ms</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
   <!-- TABLE 1: HEAD TO HEAD -->
   <div class="card">
     <h2>1. Head-to-Head: Best AFD (Ping-Pong INT8) vs Fair Colocated (DP4 INT8)</h2>
+    <p class="sub">AFD columns measured before the request-assignment fix; see table 0 for re-measured points.</p>
     <table>
       <thead>
         <tr>
@@ -247,6 +297,10 @@
         <tr><td><code>sglang_afd4_rs_snake_int8</code></td><td>+ INT8 experts (+54 GB KV)</td><td class="num">1,290</td><td class="num">9.91 ms</td><td class="num">645 ms</td><td class="num">3,893</td><td class="num">22.55 ms</td><td class="num">2,645 ms</td><td class="win">Kept (+215 tok/s)</td></tr>
         <tr class="hi"><td><code>sglang_afd4_pingpong_int8</code></td><td>+ Per-layer Ping-Pong + 128-align</td><td class="num win">1,299</td><td class="num win">9.71 ms</td><td class="num">674 ms</td><td class="num win">4,225</td><td class="num">20.66 ms</td><td class="num win">2,468 ms</td><td class="win">Kept (+332 tok/s)</td></tr>
         <tr class="hi"><td><code>afd4_pp_int8_skiplm</code></td><td>+ Skip Expert LM head (<code>MAX_REQS=512</code>)</td><td class="num win">1,306</td><td class="num">9.83 ms</td><td class="num win">628 ms</td><td class="num">3,987*</td><td class="num">21.98 ms</td><td class="num">2,588 ms</td><td class="win">Kept (5,092 @ c=256)</td></tr>
+        <tr class="sec-row"><td colspan="9">Dec 4 Re-run (run 20261204-120312, mean of 3 repeats, same VM)</td></tr>
+        <tr><td><code>sglang_afd4_pingpong_int8</code></td><td>+ Request-assignment fix</td><td class="num">1,322</td><td class="num">9.46 ms</td><td class="num">685 ms</td><td class="num">4,210</td><td class="num">20.18 ms</td><td class="num">2,614 ms</td><td class="win">Kept</td></tr>
+        <tr class="hi"><td><code>sglang_afd4_pingpong_int8_rdma</code></td><td>+ Pallas ICI RDMA dispatch/combine (<code>AFD_RDMA=1</code>)</td><td class="num win">1,360</td><td class="num win">9.19 ms</td><td class="num win">669 ms</td><td class="num win">4,391</td><td class="num win">18.96 ms</td><td class="num win">2,605 ms</td><td class="win">Kept (+4.3%; beats coloc 4,280)</td></tr>
+        <tr><td><code>sglang_dp4_int8</code></td><td>Colocated INT8, same VM</td><td class="num">1,271</td><td class="num">9.87 ms</td><td class="num">705 ms</td><td class="num">4,280</td><td class="num">18.94 ms</td><td class="num">2,805 ms</td><td>Baseline</td></tr>
 
         <tr class="sec-row"><td colspan="9">AFD Topology, Split, &amp; Rejected Ablations</td></tr>
         <tr><td><code>sglang_afd4_naive</code></td><td>2x2 left/right split (2 cross-cut links)</td><td class="num">1,191</td><td class="num">11.19 ms</td><td class="num">584 ms</td><td class="num">3,167</td><td class="num">25.10 ms</td><td class="num">2,754 ms</td><td>Topology A/B</td></tr>

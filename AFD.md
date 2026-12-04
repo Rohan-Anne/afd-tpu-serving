@@ -1,11 +1,63 @@
 # Attention-FFN disaggregation (AFD) on TPU v6e
 
-AFD runs correctly in vLLM on 8 TPU v6e chips: 4 chips run attention for
-every request, 4 chips run all 128 experts. This first version (v1) is
-19 to 44% slower than colocated serving; the reasons and the plan to close the
-gap are below. Colocated baseline: [BASELINE.md](BASELINE.md).
+AFD serves Qwen3-30B-A3B on 8 TPU v6e chips: 4 chips run attention for every
+request and 4 chips run all 128 experts. The current version runs in
+sglang-jax. On the chat workload it is now faster than colocated serving. On
+decode-heavy work it is still slower.
 
-## Run it
+## Current version: sglang-jax
+
+Results from run `20261204-120312`, all modes on one VM, mean of 3 repeats
+(`results/afd_rdma_rerun/`). Output tokens per second:
+
+| Workload | Users | AFD + RDMA | AFD ping-pong | Colocated INT8 | AFD + RDMA vs colocated |
+|---|---|---|---|---|---|
+| 1,024 in / 256 out | 16 | 1,360 | 1,322 | 1,271 | +7.0% |
+| 1,024 in / 256 out | 128 | 4,391 | 4,210 | 4,280 | +2.6% |
+| 256 in / 1,024 out | 64 | 5,553 | 5,121 | 5,828 | -4.7% |
+| 256 in / 1,024 out | 128 | 9,036 | 8,393 | 10,343 | -12.6% |
+
+```bash
+scripts/launch_spot.sh 8 3 "sglang_afd4_pingpong_int8_rdma sglang_dp4_int8"
+REPEATS=3 scripts/launch_spot.sh 8 3 sglang_afd4_pingpong_int8_rdma_dec1k
+```
+
+What the current version adds, in order (details and ablations in
+`results/afd_optimization_guide.html` and `results/afd_all_results.html`):
+
+1. Expert chips skip attention, results return by reduce-scatter, and the
+   `row_snake` chip order puts each attention chip one hop from an expert chip.
+2. INT8 expert weights, so 4 chips can hold all 128 experts with room for KV cache.
+3. Ping-pong: each attention chip's batch is split in two halves, so attention
+   on one half overlaps the experts on the other (`afd/sglang_pingpong.py`).
+4. Pallas ICI RDMA exchange (`AFD_RDMA=1`, `afd/rdma_exchange.py`): attention
+   chips write tokens straight into expert chips' memory and experts write
+   results straight back, instead of 8-chip collectives. One decode exchange
+   takes 9.0 us instead of 21.6 us (`afd/pallas_rdma_bench.py`, `results/afd_rdma/`).
+   Prefill still uses XLA collectives.
+5. Request assignment (`afd/launch_sglang_afd.py`) keeps sglang-jax's own
+   load counting, per-rank cap and deferral, restricted to attention ranks.
+   The earlier assignment missed requests still in prefill and could put a
+   request on a full rank, where it decoded alone after everyone else.
+   AFD numbers measured before this fix understate AFD.
+
+Checks: `tests/test_rdma_pingpong_exchange.py` (RDMA matches XLA in the
+ping-pong call order) and `tests/test_afd_dp_assignment.py` (assignment
+through sglang-jax's real scheduler code).
+
+What is left on decode-heavy work: time per output token is 13.26 ms against
+11.45 ms colocated at 128 users. The candidates are the peer barrier in each
+RDMA exchange (5 of its 9 us), the wait between the two chip groups in each
+half-step, and overlap with three or more micro-batches.
+
+## v1 on vLLM (superseded)
+
+The first version ran in vLLM with the vllm-torchtpu backend. It was 19 to 44%
+slower than colocated serving. Its design, findings and results follow. The
+profiling report for this version is [AFD_PROFILE.md](AFD_PROFILE.md).
+Colocated baseline: [BASELINE.md](BASELINE.md).
+
+### Run it
 
 ```bash
 scripts/launch_spot.sh 8 3 afd_dp2        # finds Spot capacity, serves, benchmarks, deletes itself
@@ -16,7 +68,7 @@ scripts/fetch_results.sh <run id>         # results/afd/afd_dp2/ and results/sum
 the plugin in `afd/plugin/` (enabled with `AFD_ROLE_SPLIT=1`), and every
 request carries the header `X-data-parallel-rank: 0`.
 
-## Design
+### Design
 
 ```
 attention replica (DP rank 0, chips 0-3, TP=4)   all requests, all KV cache
@@ -46,7 +98,7 @@ the same ones the colocated `dp2_tp4_ep` layout runs. After the reduce-scatter,
 attention chip j holds the result of experts 32j to 32j+31; the TP all-reduce
 over the 4 attention chips adds all 128.
 
-## Findings: how AFD can be built on torch_tpu
+### Findings: how AFD can be built on torch_tpu
 
 Measured with `afd/transfer_test.py` and `afd/jax_role_test.py` on 8 v6e chips
 (4 attention + 4 expert, and 2 + 6), each checked against a float32 reference.
@@ -71,7 +123,7 @@ Exchange cost (single shared program, median of 3 runs, 4:4 split): 15 us at
 about 13 to 23% of a whole colocated TP=8 layer at the same batch (TPOT / 48).
 Large-batch timings varied between runs (128 tokens: 83 to 328 us).
 
-## Correctness
+### Correctness
 
 - All four known-answer prompts pass (`results/afd/afd_dp2/sanity.json`).
 - Greedy continuations (`greedy.json`) match the colocated reference until a
@@ -84,7 +136,7 @@ Large-batch timings varied between runs (128 tokens: 83 to 328 us).
 - Not yet run: GSM8K for AFD and colocated (`afd/gsm8k_eval.py`, wired into
   the benchmark script, verified only against the mock server).
 
-## Results (v1)
+### Results (v1)
 
 Same protocol as the baseline: random tokens, 1024 in / 256 out, 200 prompts
 per point. Run `20261106-170404-charlie-spot-asia-south1-c` (one sweep);
@@ -114,7 +166,7 @@ Why v1 is slower:
    replica's tokens; the attention chips load 32 experts each that they never
    use.
 
-## Next
+### Next
 
 1. Remove the wasted work in 3 (mask the expert replica's own tokens; avoid
    loading experts on attention chips).
