@@ -117,6 +117,8 @@ def install_afd_patches(
     rs_combine: bool = False,
     int8_experts: bool = False,
     pingpong: bool = False,
+    skip_exp_lmhead: bool = False,
+    rpa_bkv: int = 0,
 ) -> None:
     global _INSTALLED
     if _INSTALLED:
@@ -140,7 +142,8 @@ def install_afd_patches(
     print(
         f"AFD_PATCH_ACTIVE pid={os.getpid()} n_attn={n_attn} attn_tp={attn_tp} "
         f"n_attn_dp={n_attn_dp} layout={layout} skip_exp_attn={skip_exp_attn} "
-        f"rs_combine={rs_combine} int8_experts={int8_experts} pingpong={pingpong}",
+        f"rs_combine={rs_combine} int8_experts={int8_experts} pingpong={pingpong} "
+        f"skip_exp_lmhead={skip_exp_lmhead} rpa_bkv={rpa_bkv}",
         flush=True,
     )
 
@@ -157,7 +160,7 @@ def install_afd_patches(
         mesh_axes=mu_mod.default_mesh_axes,
     ):
         devs = jax.devices() if devices is None else list(devices)
-        if num_slices == 1 and len(devs) == 8 and device_indexes is None:
+        if num_slices == 1 and len(devs) in (8, 16) and device_indexes is None:
             ordered = order_devices_2x4_for_afd(devs, n_attn, layout=layout)
             ici = mu_mod.fill_unspecified_parallelism(ici_parallelism, len(ordered))
             devices_array = np.array(ordered).reshape(ici)
@@ -233,7 +236,7 @@ def install_afd_patches(
 
     def afd_create_moe_weights_mapping(*args, **kwargs):
         num_logical = kwargs.get("num_experts", 128)
-        ep_size = 8
+        ep_size = len(jax.devices())
         n_ffn = ep_size - n_attn
         experts_per_ffn = math.ceil(num_logical / n_ffn)
         num_physical = ep_size * experts_per_ffn
@@ -426,6 +429,54 @@ def install_afd_patches(
     if int8_experts:
         install_int8_experts_patch(qwen3_mod, chunked=(n_attn >= 6))
 
+    if rpa_bkv > 0:
+        from sgl_jax.srt.kernels.ragged_paged_attention import tuned_block_sizes_v3 as tb3
+
+        v6e_tbl = tb3.TUNED_BLOCK_SIZES_V3.setdefault("TPU v6e", {})
+        for q_len in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096):
+            v6e_tbl[("d", None, "bfloat16", "bfloat16", 32, 4, 128, 128, q_len)] = (
+                1,
+                rpa_bkv,
+                1,
+                rpa_bkv,
+            )
+
+    if skip_exp_lmhead:
+        from jax import shard_map
+        from jax.sharding import NamedSharding, PartitionSpec as P
+        import sgl_jax.srt.layers.logits_processor as lp_mod
+
+        def afd_get_logits(self, hidden_states, lm_head):
+            hidden_states, embedding = lm_head.promote_dtype(
+                (hidden_states, lm_head.embedding.value),
+                dtype=lm_head.dtype,
+            )
+            h_sh = jax.sharding.reshard(hidden_states, NamedSharding(self.mesh, P("data", None)))
+            emb_sh = jax.sharding.reshard(embedding, NamedSharding(self.mesh, P("tensor", None)))
+
+            def lm_fn(h_loc, emb_loc):
+                rank = jax.lax.axis_index("data")
+                return jax.lax.cond(
+                    rank < n_attn_dp,
+                    lambda _: jnp.dot(h_loc, emb_loc.T),
+                    lambda _: jnp.zeros((h_loc.shape[0], emb_loc.shape[0]), dtype=h_loc.dtype),
+                    operand=None,
+                )
+
+            logits = shard_map(
+                lm_fn,
+                mesh=self.mesh,
+                in_specs=(P("data", None), P("tensor", None)),
+                out_specs=P("data", "tensor"),
+                check_vma=False,
+            )(h_sh, emb_sh)
+            logits = logits[:, : self.vocab_size] if logits.ndim > 1 else logits[: self.vocab_size]
+            if self.soft_cap:
+                logits = self.soft_cap * jnp.tanh(logits / self.soft_cap)
+            return logits
+
+        lp_mod.LogitsProcessor._get_logits = afd_get_logits
+
     if pingpong and attn_tp == 1:
         from sglang_pingpong import install_pingpong_patch
 
@@ -445,6 +496,8 @@ def install_from_env(default_n_attn: int = 0) -> None:
         rs_combine=os.environ.get("AFD_RS_COMBINE", "0") == "1",
         int8_experts=int8_experts,
         pingpong=os.environ.get("AFD_PINGPONG", "0") == "1",
+        skip_exp_lmhead=os.environ.get("AFD_SKIP_EXP_LMHEAD", "0") == "1",
+        rpa_bkv=int(os.environ.get("AFD_RPA_BKV", "0")),
     )
 
 

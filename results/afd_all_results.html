@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AFD on 8x TPU v6e — Complete Results Tables</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --text: #0f172a;
+    --muted: #475569;
+    --border: #e2e8f0;
+    --green: #15803d;
+    --green-bg: #f0fdf4;
+    --red: #b91c1c;
+    --blue: #1d4ed8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 18px 56px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  h1 { font-size: 1.85rem; margin: 0 0 6px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); margin: 0 0 22px; font-size: 0.98rem; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 24px;
+    margin-bottom: 20px;
+    overflow-x: auto;
+  }
+  h2 { font-size: 1.18rem; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.89rem; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+  th { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; background: #f8fafc; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .win { color: var(--green); font-weight: 700; background: var(--green-bg); }
+  .bad { color: var(--red); }
+  .hi { background: #eff6ff; font-weight: 600; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; }
+  .sec-row td { background: #f1f5f9; font-weight: 700; color: #334155; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.03em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AFD on 8x TPU v6e — Complete Results</h1>
+  <p class="sub">Model: <strong>Qwen/Qwen3-30B-A3B</strong> (48 layers, 128 experts, top-8) • Runtime: <code>sglang-jax:v0.1.0rc0</code> • All rows: 0 failed requests, <code>AFD_VERIFY_OK</code>.</p>
+
+  <!-- TABLE 1: HEAD TO HEAD -->
+  <div class="card">
+    <h2>1. Head-to-Head: Best AFD (Ping-Pong INT8) vs Fair Colocated (DP4 INT8)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Workload</th>
+          <th class="num">Users</th>
+          <th class="num">AFD tok/s</th>
+          <th class="num">Coloc tok/s</th>
+          <th class="num">tok/s Delta</th>
+          <th class="num">AFD TTFT</th>
+          <th class="num">Coloc TTFT</th>
+          <th class="num">AFD TPOT</th>
+          <th class="num">Coloc TPOT</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="sec-row"><td colspan="9">Chat: 1,024 input / 256 output</td></tr>
+        <tr>
+          <td>1K / 256</td><td class="num">16</td>
+          <td class="num win">1,306</td><td class="num">1,279</td><td class="num win">+2.1%</td>
+          <td class="num win">628 ms</td><td class="num">712 ms</td>
+          <td class="num win">9.70 ms</td><td class="num">9.76 ms</td>
+        </tr>
+        <tr>
+          <td>1K / 256</td><td class="num">64</td>
+          <td class="num">3,155</td><td class="num">3,196</td><td class="num">-1.3%</td>
+          <td class="num win">1,451 ms</td><td class="num">1,611 ms</td>
+          <td class="num">14.64 ms</td><td class="num">13.76 ms</td>
+        </tr>
+        <tr>
+          <td>1K / 256</td><td class="num">128</td>
+          <td class="num">4,225</td><td class="num">4,284</td><td class="num">-1.4%</td>
+          <td class="num win">2,468 ms</td><td class="num">2,847 ms</td>
+          <td class="num">20.66 ms</td><td class="num">18.75 ms</td>
+        </tr>
+        <tr>
+          <td>1K / 256</td><td class="num">256</td>
+          <td class="num win">5,092</td><td class="num">4,607</td><td class="num win">+10.5%</td>
+          <td class="num win">4,591 ms</td><td class="num">4,998 ms</td>
+          <td class="num win">32.15 ms</td><td class="num">35.84 ms</td>
+        </tr>
+        <tr>
+          <td>1K / 256</td><td class="num">384</td>
+          <td class="num win">5,155</td><td class="num">4,796</td><td class="num win">+7.5%</td>
+          <td class="num win">6,836 ms</td><td class="num">7,373 ms</td>
+          <td class="num win">47.46 ms</td><td class="num">50.97 ms</td>
+        </tr>
+        <tr>
+          <td>1K / 256</td><td class="num">512</td>
+          <td class="num win">5,520</td><td class="num">5,085</td><td class="num win">+8.6%</td>
+          <td class="num win">8,950 ms</td><td class="num">9,649 ms</td>
+          <td class="num win">57.32 ms</td><td class="num">62.61 ms</td>
+        </tr>
+        <tr>
+          <td>1K / 256</td><td class="num">1024</td>
+          <td class="num win">5,123</td><td class="num">4,964</td><td class="num win">+3.2%</td>
+          <td class="num">21,588 ms</td><td class="num">19,213 ms</td>
+          <td class="num win">68.27 ms (1.91x)</td><td class="num">130.41 ms</td>
+        </tr>
+
+        <tr class="sec-row"><td colspan="9">Long Prompt: 4,096 input / 256 output</td></tr>
+        <tr>
+          <td>4K / 256</td><td class="num">16</td>
+          <td class="num">770</td><td class="num">770</td><td class="num">-0.1%</td>
+          <td class="num win">1,751 ms</td><td class="num">1,887 ms</td>
+          <td class="num">13.99 ms</td><td class="num">13.44 ms</td>
+        </tr>
+        <tr>
+          <td>4K / 256</td><td class="num">64</td>
+          <td class="num">1,207</td><td class="num">1,235</td><td class="num">-2.3%</td>
+          <td class="num win">5,416 ms</td><td class="num">5,631 ms</td>
+          <td class="num">31.97 ms</td><td class="num">29.89 ms</td>
+        </tr>
+        <tr>
+          <td>4K / 256</td><td class="num">128</td>
+          <td class="num">1,357</td><td class="num">1,375</td><td class="num">-1.3%</td>
+          <td class="num win">9,842 ms</td><td class="num">10,398 ms</td>
+          <td class="num">56.01 ms</td><td class="num">52.55 ms</td>
+        </tr>
+        <tr>
+          <td>4K / 256</td><td class="num">256</td>
+          <td class="num">1,367</td><td class="num">1,414</td><td class="num">-3.3%</td>
+          <td class="num">20,858 ms</td><td class="num">20,285 ms</td>
+          <td class="num win">65.53 ms (1.55x)</td><td class="num">101.77 ms</td>
+        </tr>
+        <tr>
+          <td>4K / 256</td><td class="num">384</td>
+          <td class="num">1,377</td><td class="num">1,431</td><td class="num">-3.8%</td>
+          <td class="num">32,059 ms</td><td class="num">29,730 ms</td>
+          <td class="num win">73.98 ms (2.06x)</td><td class="num">152.15 ms</td>
+        </tr>
+        <tr>
+          <td>4K / 256</td><td class="num">512</td>
+          <td class="num">1,401</td><td class="num">1,426</td><td class="num">-1.8%</td>
+          <td class="num">43,672 ms</td><td class="num">40,797 ms</td>
+          <td class="num win">72.64 ms (2.26x)</td><td class="num">164.39 ms</td>
+        </tr>
+        <tr class="sec-row"><td colspan="9">Long Prompt + Long Reply: 4,096 input / 1,024 output</td></tr>
+        <tr>
+          <td>4K / 1K</td><td class="num">256</td>
+          <td class="num">3,281</td><td class="num">3,869</td><td class="num">-15.2%</td>
+          <td class="num">28,583 ms</td><td class="num">20,271 ms</td>
+          <td class="num win">30.72 ms (1.51x)</td><td class="num">46.30 ms</td>
+        </tr>
+
+        <tr class="sec-row"><td colspan="9">Decode-Heavy Reasoning: 256 input / 1,024 output</td></tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">16</td>
+          <td class="num">1,733</td><td class="num">1,741</td><td class="num">-0.5%</td>
+          <td class="num win">175 ms</td><td class="num">181 ms</td>
+          <td class="num">9.07 ms</td><td class="num">9.02 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">64</td>
+          <td class="num">4,835</td><td class="num">6,045</td><td class="num">-20.0%</td>
+          <td class="num win">649 ms</td><td class="num">673 ms</td>
+          <td class="num">12.61 ms</td><td class="num">9.93 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">128</td>
+          <td class="num">6,463</td><td class="num">10,510</td><td class="num">-38.5%</td>
+          <td class="num">1,039 ms</td><td class="num">908 ms</td>
+          <td class="num">14.34 ms</td><td class="num">11.28 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">256</td>
+          <td class="num">9,751</td><td class="num">11,754</td><td class="num">-17.0%</td>
+          <td class="num win">1,401 ms</td><td class="num">1,852 ms</td>
+          <td class="num">24.84 ms</td><td class="num">19.92 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">384</td>
+          <td class="num win">14,015</td><td class="num">13,408</td><td class="num win">+4.5%</td>
+          <td class="num win">1,977 ms</td><td class="num">2,152 ms</td>
+          <td class="num win">25.39 ms</td><td class="num">26.45 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">512</td>
+          <td class="num win">17,518</td><td class="num">15,905</td><td class="num win">+10.1%</td>
+          <td class="num win">2,427 ms</td><td class="num">2,794 ms</td>
+          <td class="num win">26.73 ms</td><td class="num">29.34 ms</td>
+        </tr>
+        <tr>
+          <td>256 / 1K</td><td class="num">1024</td>
+          <td class="num">14,032</td><td class="num">14,838</td><td class="num">-5.4%</td>
+          <td class="num">20,549 ms</td><td class="num">4,947 ms</td>
+          <td class="num win">36.06 ms (1.77x)</td><td class="num">63.94 ms</td>
+        </tr>
+
+        <tr class="sec-row"><td colspan="9">Accuracy Verification (200 Zero-Shot GSM8K Test Problems)</td></tr>
+        <tr>
+          <td>GSM8K (n=200)</td><td class="num">32</td>
+          <td class="num">89.5% (179/200)</td><td class="num">91.5% (183/200)</td><td class="num">-2.0% (0.68 SE)</td>
+          <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- TABLE 2: ALL ABLATIONS -->
+  <div class="card">
+    <h2>2. All Ablations &amp; Baselines (1,024 input / 256 output)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Mode</th>
+          <th>Key Knob / Description</th>
+          <th class="num">c=16 tok/s</th>
+          <th class="num">c=16 TPOT</th>
+          <th class="num">c=16 TTFT</th>
+          <th class="num">c=128 tok/s</th>
+          <th class="num">c=128 TPOT</th>
+          <th class="num">c=128 TTFT</th>
+          <th>Outcome</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="sec-row"><td colspan="9">Colocated Baselines</td></tr>
+        <tr><td><code>sglang_dp2</code></td><td>DP=2, TP=4, EP=8 (BF16)</td><td class="num">1,421</td><td class="num">9.46 ms</td><td class="num">470 ms</td><td class="num">4,030</td><td class="num">22.04 ms</td><td class="num">2,485 ms</td><td>Baseline</td></tr>
+        <tr><td><code>sglang_dp2_fused</code></td><td>DP=2, <code>--moe-backend fused</code></td><td class="num">1,297</td><td class="num">10.05 ms</td><td class="num">595 ms</td><td class="num">3,132</td><td class="num">28.02 ms</td><td class="num">3,294 ms</td><td>Slower prefill</td></tr>
+        <tr><td><code>sglang_dp4</code></td><td>DP=4, TP=2, EP=8 (BF16)</td><td class="num">1,303</td><td class="num">9.87 ms</td><td class="num">626 ms</td><td class="num">4,223</td><td class="num">19.89 ms</td><td class="num">2,666 ms</td><td>Best BF16 coloc</td></tr>
+        <tr><td><code>coloc_dp4_fused_v1</code></td><td>DP=4, <code>--moe-backend fused</code></td><td class="num">1,260</td><td class="num">9.70 ms</td><td class="num">776 ms</td><td class="num">3,263</td><td class="num">25.05 ms</td><td class="num">3,631 ms</td><td>Slower prefill</td></tr>
+        <tr class="hi"><td><code>sglang_dp4_int8</code></td><td>DP=4, TP=2, EP=8 (INT8 experts)</td><td class="num">1,291</td><td class="num">9.89 ms</td><td class="num">649 ms</td><td class="num">4,284</td><td class="num">18.75 ms</td><td class="num">2,847 ms</td><td>Fair INT8 baseline</td></tr>
+
+        <tr class="sec-row"><td colspan="9">AFD Progression (Kept Optimizations)</td></tr>
+        <tr><td><code>real_afd4</code></td><td>Initial 4A:4E, TP=1, <code>row</code></td><td class="num">1,174</td><td class="num">11.31 ms</td><td class="num">605 ms</td><td class="num">3,163</td><td class="num">25.20 ms</td><td class="num">2,705 ms</td><td>Starting point</td></tr>
+        <tr><td><code>real_afd4_skipattn</code></td><td>+ Skip Attention on Expert chips</td><td class="num">1,136</td><td class="num">11.78 ms</td><td class="num">600 ms</td><td class="num">3,639</td><td class="num">25.36 ms</td><td class="num">2,515 ms</td><td class="win">Kept (+15%)</td></tr>
+        <tr><td><code>sglang_afd4_rs</code></td><td>+ Reduce-Scatter return</td><td class="num">1,122</td><td class="num">11.87 ms</td><td class="num">622 ms</td><td class="num">3,678</td><td class="num">24.85 ms</td><td class="num">2,550 ms</td><td class="win">Kept</td></tr>
+        <tr><td><code>sglang_afd4_rs_snake</code></td><td>+ <code>row_snake</code> 1-hop ring</td><td class="num">1,162</td><td class="num">11.64 ms</td><td class="num">556 ms</td><td class="num">3,252</td><td class="num">24.48 ms</td><td class="num">2,539 ms</td><td class="win">Kept (-25% ICI)</td></tr>
+        <tr><td><code>sglang_afd4_rs_snake_int8</code></td><td>+ INT8 experts (+54 GB KV)</td><td class="num">1,290</td><td class="num">9.91 ms</td><td class="num">645 ms</td><td class="num">3,893</td><td class="num">22.55 ms</td><td class="num">2,645 ms</td><td class="win">Kept (+215 tok/s)</td></tr>
+        <tr class="hi"><td><code>sglang_afd4_pingpong_int8</code></td><td>+ Per-layer Ping-Pong + 128-align</td><td class="num win">1,299</td><td class="num win">9.71 ms</td><td class="num">674 ms</td><td class="num win">4,225</td><td class="num">20.66 ms</td><td class="num win">2,468 ms</td><td class="win">Kept (+332 tok/s)</td></tr>
+        <tr class="hi"><td><code>afd4_pp_int8_skiplm</code></td><td>+ Skip Expert LM head (<code>MAX_REQS=512</code>)</td><td class="num win">1,306</td><td class="num">9.83 ms</td><td class="num win">628 ms</td><td class="num">3,987*</td><td class="num">21.98 ms</td><td class="num">2,588 ms</td><td class="win">Kept (5,092 @ c=256)</td></tr>
+
+        <tr class="sec-row"><td colspan="9">AFD Topology, Split, &amp; Rejected Ablations</td></tr>
+        <tr><td><code>sglang_afd4_naive</code></td><td>2x2 left/right split (2 cross-cut links)</td><td class="num">1,191</td><td class="num">11.19 ms</td><td class="num">584 ms</td><td class="num">3,167</td><td class="num">25.10 ms</td><td class="num">2,754 ms</td><td>Topology A/B</td></tr>
+        <tr><td><code>sglang_afd4_checker</code></td><td>Checkerboard (10 links, broken ring)</td><td class="num">1,101</td><td class="num">11.89 ms</td><td class="num">686 ms</td><td class="num">3,454</td><td class="num">25.83 ms</td><td class="num">2,880 ms</td><td>Topology A/B</td></tr>
+        <tr><td><code>real_afd2_tp2</code></td><td>2A:6E split (TP=2)</td><td class="num">~1,200</td><td class="num">10.77 ms</td><td class="num">—</td><td class="num">2,737</td><td class="num">33.75 ms</td><td class="num">3,342 ms</td><td>Attn-starved</td></tr>
+        <tr><td><code>sglang_afd6_rs_int8</code></td><td>6A:2E split (INT8, 6-link diag)</td><td class="num">1,082</td><td class="num">11.71 ms</td><td class="num">799 ms</td><td class="num">2,441</td><td class="num">33.31 ms</td><td class="num">4,910 ms</td><td>Expert-starved</td></tr>
+        <tr><td><code>real_afd4_tp2</code></td><td>4A:4E, TP=2 Attention (BF16)</td><td class="num">1,352</td><td class="num">9.94 ms</td><td class="num">491 ms</td><td class="num">3,294</td><td class="num">28.67 ms</td><td class="num">2,613 ms</td><td>Good c=16 only</td></tr>
+        <tr><td><code>sglang_afd4_tp2_rs</code></td><td>4A:4E, TP=2 + RS</td><td class="num">1,247</td><td class="num">11.01 ms</td><td class="num win">476 ms</td><td class="num">3,242</td><td class="num">29.71 ms</td><td class="num">2,505 ms</td><td>Fastest c=16 TTFT</td></tr>
+        <tr><td><code>sglang_afd4_tp2_int8</code></td><td>4A:4E, TP=2 + INT8</td><td class="num">1,366</td><td class="num">9.79 ms</td><td class="num">501 ms</td><td class="num">3,049</td><td class="num">26.93 ms</td><td class="num">2,767 ms</td><td>Good c=16 only</td></tr>
+        <tr><td><code>sglang_afd4_int8</code></td><td>4A:4E, INT8 (no RS/snake)</td><td class="num">1,217</td><td class="num">10.35 ms</td><td class="num">722 ms</td><td class="num">3,312</td><td class="num">22.94 ms</td><td class="num">2,769 ms</td><td>Superseded</td></tr>
+        <tr><td><code>sglang_afd4_rs_fp8</code></td><td>FP8 All-Gather (non-pingpong)</td><td class="num">1,172</td><td class="num">11.59 ms</td><td class="num">536 ms</td><td class="num">3,646</td><td class="num">25.25 ms</td><td class="num">2,526 ms</td><td>No gain</td></tr>
+        <tr><td><code>sglang_afd4_rs_async</code></td><td>XLA ICI AG pipelining flags</td><td class="num">1,150</td><td class="num">11.56 ms</td><td class="num">614 ms</td><td class="num bad">3,180</td><td class="num">25.21 ms</td><td class="num">2,663 ms</td><td>Rejected (-12.9%)</td></tr>
+        <tr><td><code>afd4_rs_snake_int8_packed</code></td><td>Packed 2064 width on prefill</td><td class="num">1,258</td><td class="num">9.77 ms</td><td class="num">762 ms</td><td class="num">3,661</td><td class="num">22.92 ms</td><td class="num">3,083 ms</td><td>Fixed via decode-only</td></tr>
+        <tr><td><code>afd4_pingpong_int8_v1</code></td><td>Single 48-layer shard_map (302 ms copy)</td><td class="num bad">212</td><td class="num bad">73.34 ms</td><td class="num">647 ms</td><td class="num bad">1,360</td><td class="num bad">84.13 ms</td><td class="num">2,612 ms</td><td>Fixed in v2</td></tr>
+        <tr><td><code>afd4_pp_int8_fastu</code></td><td>Direct scatter-add unpack</td><td class="num">1,255</td><td class="num">9.99 ms</td><td class="num">714 ms</td><td class="num bad">3,373</td><td class="num">21.41 ms</td><td class="num">2,909 ms</td><td>Rejected (HBM atomic)</td></tr>
+        <tr><td><code>afd4_pp_int8_fp8comm</code></td><td>2-collective FP8 Ping-Pong send</td><td class="num">1,216</td><td class="num">10.90 ms</td><td class="num">587 ms</td><td class="num bad">3,567</td><td class="num">21.01 ms</td><td class="num">2,602 ms</td><td>Rejected (2x AG latency)</td></tr>
+        <tr><td><code>afd4_pp_int8_mixedchunk</code></td><td><code>--enable-mixed-chunk</code></td><td class="num">1,107</td><td class="num">10.88 ms</td><td class="num">921 ms</td><td class="num bad">3,587</td><td class="num">22.20 ms</td><td class="num win">2,299 ms</td><td>Bypassed decode PP</td></tr>
+        <tr><td><code>afd4_pp_int8_chunk8192</code></td><td><code>--chunked-prefill-size 8192</code></td><td class="num">1,028</td><td class="num">10.19 ms</td><td class="num">1,386 ms</td><td class="num bad">2,127</td><td class="num">30.95 ms</td><td class="num bad">6,325 ms</td><td>Rejected (65K pad)</td></tr>
+        <tr><td><code>afd4_pp_int8_rpa512</code></td><td><code>AFD_RPA_BKV=512</code> (<code>MAX_REQS=512</code>)</td><td class="num">1,247</td><td class="num">10.23 ms</td><td class="num">674 ms</td><td class="num">4,052</td><td class="num">21.55 ms</td><td class="num">2,564 ms</td><td>4,726 @ c=256 (default wins)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- TABLE 3: STANDALONE MICRO-BENCHMARKS -->
+  <div class="card">
+    <h2>3. Standalone TPU v6e-8 Collective &amp; Disjoint-Mesh Micro-Benchmarks (48 Layers)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Transport Pattern</th>
+          <th class="num">t=8 (c=32)</th>
+          <th class="num">t=32 (c=128)</th>
+          <th class="num">t=128 (c=512)</th>
+          <th class="num">t=1024 (4K prefill)</th>
+          <th>Verdict</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>1D 8-chip AG+RS (<code>row</code>)</td><td class="num">1.88 ms</td><td class="num">2.28 ms</td><td class="num">4.35 ms</td><td class="num">25.89 ms</td><td>4-hop corner jumps</td></tr>
+        <tr class="hi"><td>1D 8-chip AG+RS (<code>row_snake</code>)</td><td class="num win">1.38 ms</td><td class="num win">1.70 ms</td><td class="num win">3.33 ms</td><td class="num win">19.09 ms</td><td class="win">Fastest (-25.5%)</td></tr>
+        <tr><td>2D (<code>role=2, col=4</code>) pperm+4AG+4RS</td><td class="num">1.48 ms</td><td class="num">1.88 ms</td><td class="num">3.56 ms</td><td class="num">20.17 ms</td><td>4 syncs/layer</td></tr>
+        <tr><td>Disjoint 4A &lt;-&gt; 4E <code>device_put</code> x 96</td><td class="num">—</td><td class="num bad">26.47 ms</td><td class="num">—</td><td class="num bad">27.68 ms</td><td>Rejected (276 us/hop)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- TABLE 4: XPROF BREAKDOWN -->
+  <div class="card">
+    <h2>4. XProf Hardware Breakdown (5 Decode Steps at c=32, ms)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Mode</th>
+          <th>Chip</th>
+          <th class="num">Attention (RPA)</th>
+          <th class="num">MoE (GMM)</th>
+          <th class="num">All-Gather</th>
+          <th class="num">RS / AR</th>
+          <th class="num">copy_dma</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>sglang_dp4</code> (BF16 coloc)</td><td>TPU:0 / TPU:7</td><td class="num">4.17 ms</td><td class="num">10.09 ms</td><td class="num">8.65 ms</td><td class="num">1.83 ms</td><td class="num">0.26 ms</td></tr>
+        <tr><td><code>sglang_dp4_int8</code> (INT8 coloc)</td><td>TPU:0 / TPU:7</td><td class="num">5.27 ms</td><td class="num">7.37–9.04 ms</td><td class="num">8.67 ms</td><td class="num">1.86 ms</td><td class="num">0.26 ms</td></tr>
+        <tr><td><code>sglang_afd4_rs</code> (BF16 serial)</td><td>TPU:0 (Attn)</td><td class="num">8.72 ms</td><td class="num">0.00 ms</td><td class="num">9.34 ms</td><td class="num">34.96 ms (wait)</td><td class="num">0.55 ms</td></tr>
+        <tr><td><code>sglang_afd4_rs</code> (BF16 serial)</td><td>TPU:7 (Exp)</td><td class="num">0.00 ms</td><td class="num">20.13 ms</td><td class="num">17.97 ms (wait)</td><td class="num">8.44 ms</td><td class="num">0.20 ms</td></tr>
+        <tr><td><code>sglang_afd4_rs_snake_int8</code></td><td>TPU:0 / TPU:7</td><td class="num">7.67 / 0 ms</td><td class="num">0 / 12.65 ms</td><td class="num">9.21 / 15.51 ms</td><td class="num">23.56 / 5.18 ms</td><td class="num">0.18 / 0.16 ms</td></tr>
+        <tr><td><code>afd4_pingpong_int8_v1</code> (bug)</td><td>TPU:0 / TPU:7</td><td class="num">10.99 / 0 ms</td><td class="num">0 / 18.47 ms</td><td class="num">6.20 / 7.12 ms</td><td class="num">27.97 / 51.01 ms</td><td class="num bad">302.3 / 279.2 ms</td></tr>
+        <tr class="hi"><td><code>afd4_pingpong_int8_v2</code> (fixed)</td><td>TPU:0 / TPU:7</td><td class="num">12.96 / 0 ms</td><td class="num">0 / 20.35 ms</td><td class="num win">6.44 / 7.61 ms</td><td class="num win">9.68 / 11.65 ms</td><td class="num win">1.13 / 0.08 ms</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+</body>
+</html>
