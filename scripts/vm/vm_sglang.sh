@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+ulimit -n 65536 2>/dev/null || true
 source "$(dirname "$0")/config.sh"
 
 MODE=${1:?usage: vm_sglang.sh sglang_dp2|sglang_dp2_fused|sglang_dp4|sglang_dp8|sglang_afd4|sglang_afd2|sglang_afd4_tp2|sglang_afd2_tp2}
@@ -148,6 +149,22 @@ case "$MODE" in
     AFD_INT8_EXPERTS=1; INPUT_LEN=256; OUTPUT_LEN=1024; MAX_REQS=512; CONCURRENCIES="16 384"; SGLANG_PROFILE=0
     SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8)
     ;;
+  sglang_afd4_pp_int8_1k_c1024)
+    AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; AFD_SKIP_EXP_LMHEAD=1
+    INPUT_LEN=1024; OUTPUT_LEN=256; MAX_REQS=2048; CONCURRENCIES="1024"; SGLANG_PROFILE=0
+    ;;
+  sglang_dp4_int8_1k_c1024)
+    AFD_INT8_EXPERTS=1; INPUT_LEN=1024; OUTPUT_LEN=256; MAX_REQS=1024; CONCURRENCIES="1024"; SGLANG_PROFILE=0
+    SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8)
+    ;;
+  sglang_afd4_pp_int8_dec1k_c1024)
+    AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; AFD_SKIP_EXP_LMHEAD=1
+    INPUT_LEN=256; OUTPUT_LEN=1024; MAX_REQS=2048; CONCURRENCIES="1024"; SGLANG_PROFILE=0
+    ;;
+  sglang_dp4_int8_dec1k_c1024)
+    AFD_INT8_EXPERTS=1; INPUT_LEN=256; OUTPUT_LEN=1024; MAX_REQS=1024; CONCURRENCIES="1024"; SGLANG_PROFILE=0
+    SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8)
+    ;;
   sglang_afd4_tp2_rs)
     AFD_N_ATTN=4; AFD_ATTN_TP=2; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row; AFD_RS_COMBINE=1
     ;;
@@ -206,7 +223,9 @@ if [ -n "$CHUNKED_PREFILL" ]; then
   COMMON_ARGS+=(--chunked-prefill-size "$CHUNKED_PREFILL")
 fi
 if [ "${SGLANG_FAST_PRECOMPILE:-1}" = 1 ]; then
-  if [ "$MAX_REQS" -ge 1024 ]; then
+  if [ "$MAX_REQS" -ge 2048 ]; then
+    BS_PADS=(16 32 128 256 512 1024 2048)
+  elif [ "$MAX_REQS" -ge 1024 ]; then
     BS_PADS=(16 32 128 256 512 1024)
   elif [ "$MAX_REQS" -ge 512 ]; then
     BS_PADS=(16 32 128 256 512)
