@@ -183,19 +183,25 @@ def install_afd_patches(
     mu_mod.create_device_mesh = afd_create_device_mesh
     sched_mod.create_device_mesh = afd_create_device_mesh
 
+    # Keep sglang-jax's own assignment (in-flight prefill counted, per-rank cap,
+    # deferral when every rank is full) and only restrict it to attention ranks.
+    orig_select_dp = sched_mod.Scheduler.select_dp_for_request
+    orig_dp_eligible = sched_mod.Scheduler._dp_load_and_eligible
+
     def afd_select_dp_for_request(self, recv_reqs):
-        counts = [len(self.running_batch.reqs_info[r].reqs) for r in range(n_attn_dp)]
-        for req in self.waiting_queue:
-            if req.dp_rank is not None and 0 <= req.dp_rank < n_attn_dp:
-                counts[req.dp_rank] += 1
-        for req in recv_reqs:
-            if getattr(req, "dp_rank", None) is None or req.dp_rank >= n_attn_dp:
-                best = min(range(n_attn_dp), key=lambda r: (counts[r], r))
-                req.dp_rank = best
-                counts[best] += 1
-        return recv_reqs
+        if self.dp_schedule_policy == "round_robin":
+            raise RuntimeError("AFD needs a load-based dp_schedule_policy; round_robin would route to expert ranks")
+        for req in recv_reqs or []:
+            if getattr(req, "dp_rank", None) is not None and req.dp_rank >= n_attn_dp:
+                req.dp_rank = None
+        return orig_select_dp(self, recv_reqs)
+
+    def afd_dp_load_and_eligible(self, extra_counts, extra_token_counts):
+        eligible, counts, token_counts = orig_dp_eligible(self, extra_counts, extra_token_counts)
+        return [r for r in eligible if r < n_attn_dp], counts, token_counts
 
     sched_mod.Scheduler.select_dp_for_request = afd_select_dp_for_request
+    sched_mod.Scheduler._dp_load_and_eligible = afd_dp_load_and_eligible
 
     if skip_exp_attn:
         orig_rpa = fa_mod.ragged_paged_attention_v3

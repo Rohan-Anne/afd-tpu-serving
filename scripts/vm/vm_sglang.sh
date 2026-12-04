@@ -98,6 +98,18 @@ case "$MODE" in
   sglang_afd4_pingpong_int8_rdma)
     AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; AFD_RDMA=1
     ;;
+  sglang_afd4_pingpong_int8_rdma_dec1k)
+    AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; AFD_RDMA=1
+    INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"
+    ;;
+  sglang_afd4_pingpong_int8_dec1k)
+    AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1
+    INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"
+    ;;
+  sglang_dp4_int8_dec1k)
+    AFD_INT8_EXPERTS=1; INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"
+    SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8)
+    ;;
   sglang_afd4_pingpong_int8_fp8kv)
     AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; KV_DTYPE=fp8_e4m3
     ;;
@@ -458,8 +470,10 @@ for c in $CONCURRENCIES; do
   n=$(( 5 * c > 40 ? 5 * c : 40 ))
   [ "$n" -gt 256 ] && n=256
   [ "$n" -lt "$c" ] && n=$c
-  run_bench "$c" "$n" "$RESULTS/sglang_c${c}_r1.json" 2>&1 | tee "$W/logs/${MODE}_c${c}.log"
-  upload_results
+  for r in $(seq 1 "$REPEATS"); do
+    run_bench "$c" "$n" "$RESULTS/sglang_c${c}_r${r}.json" 2>&1 | tee "$W/logs/${MODE}_c${c}_r${r}.log"
+    upload_results
+  done
 done
 
 if [ "$SGLANG_PROFILE" = 1 ]; then
