@@ -3,6 +3,7 @@
 #
 #   vm_afd.sh afd_xfer    AFD transfer feasibility test (afd/transfer_test.py)
 #   vm_afd.sh afd_jax     per-role branches in one JAX program (afd/jax_role_test.py)
+#   vm_afd.sh afd_rdma    Pallas RDMA vs XLA collectives for the AFD exchange (afd/pallas_rdma_bench.py)
 #
 # Writes $VM_WORKDIR/results/<step>/ and uploads it to the run folder.
 set -Eeuo pipefail
@@ -45,6 +46,19 @@ case "$STEP" in
       -e PYTHONUNBUFFERED=1 -e TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
       --entrypoint python3 "$IMAGE" \
       /afd/jax_role_test.py --out /out --splits 4,2 --tokens 1,8,32,128 --work 40 \
+      2>&1 | tee "$W/logs/$STEP.log"
+    ;;
+  afd_rdma)
+    # Same JAX as sglang-jax serving (0.10.2), so the kernels match what
+    # sglang_pingpong.py would call.
+    timeout 3600 docker run --rm --name afd-test \
+      --privileged --net=host -v /dev/shm:/dev/shm --shm-size 150gb \
+      --ulimit nofile=1048576:1048576 \
+      -v "$HERE:/afd:ro" \
+      -v "$W/results/$STEP:/out" \
+      -e PYTHONUNBUFFERED=1 \
+      --entrypoint python3 "${SGLANG_IMAGE:-lmsysorg/sglang-jax:v0.1.0rc0}" \
+      /afd/pallas_rdma_bench.py --out /out \
       2>&1 | tee "$W/logs/$STEP.log"
     ;;
   *) echo "unknown AFD step $STEP" >&2; exit 2 ;;

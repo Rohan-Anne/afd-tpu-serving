@@ -47,7 +47,7 @@ for step in $STEPS; do
   # Cold start (download + compile) is bounded inside vm_baseline.sh; this is
   # a backstop for anything else hanging.
   case "$step" in
-    afd_xfer|afd_jax) script=./vm_afd.sh ;;
+    afd_xfer|afd_jax|afd_rdma) script=./vm_afd.sh ;;
     sglang_*) script=./vm_sglang.sh ;;
     *) script=./vm_baseline.sh ;;
   esac
