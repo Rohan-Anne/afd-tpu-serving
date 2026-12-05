@@ -30,28 +30,71 @@ def run_local_expert(
 ):
     n_tok = h_real.shape[0]
     ids_shifted = ids_real + mlp._afd_expert_offset
-    inputs_2d, token_indices, sorted_experts, weights, group_sizes = mlp._permute(
-        h_real, ids_shifted, w_real
-    )
-    group_sizes = group_sizes.astype(jnp.int32)
-    group_offset = mlp._dispatch(group_sizes, rank)
-    inter = mlp._gmm_compute(
-        inputs_2d,
-        token_indices,
-        group_sizes,
-        w0,
-        w1,
-        wo,
-        group_offset,
-        w0_s,
-        w1_s,
-        wo_s,
-        w0_b,
-        w1_b,
-        wo_b,
-    )
-    out_real = mlp._unpermute(inter, sorted_experts, weights, 1, n_tok)
-    return out_real.reshape(n_tok, -1)
+
+    def _full_path():
+        inputs_2d, token_indices, sorted_experts, weights, group_sizes = mlp._permute(
+            h_real, ids_shifted, w_real
+        )
+        group_sizes = group_sizes.astype(jnp.int32)
+        group_offset = mlp._dispatch(group_sizes, rank)
+        inter = mlp._gmm_compute(
+            inputs_2d,
+            token_indices,
+            group_sizes,
+            w0,
+            w1,
+            wo,
+            group_offset,
+            w0_s,
+            w1_s,
+            wo_s,
+            w0_b,
+            w1_b,
+            wo_b,
+        )
+        out_real = mlp._unpermute(inter, sorted_experts, weights, 1, n_tok)
+        return out_real.reshape(n_tok, -1)
+
+    if os.environ.get("AFD_COMPACT_PREFILL", "0") == "1" and n_tok >= 1024:
+        top_k = ids_real.shape[1]
+        n_local = w0.shape[0]
+        n_real_experts = mlp.num_experts - mlp._afd_expert_offset
+        n_exp_chips = max(1, n_real_experts // n_local)
+        cap = int(n_tok * top_k // n_exp_chips * 1.5)
+        if cap < n_tok * top_k:
+            flat_ids = ids_shifted.reshape(-1)
+            local_start = rank * n_local
+            local_mask = (flat_ids >= local_start) & (flat_ids < local_start + n_local)
+            n_local_hits = jnp.sum(local_mask, dtype=jnp.int32)
+            sort_key = jnp.where(local_mask, flat_ids - local_start, n_local)
+            order = jnp.argsort(sort_key, stable=True)
+            compact_idx = order[:cap]
+            compact_tok = compact_idx // top_k
+            local_eids = jnp.where(local_mask, flat_ids - local_start, n_local)
+            group_sizes = jnp.bincount(local_eids[compact_idx], length=n_local + 1).astype(jnp.int32)
+            group_offset = jnp.zeros_like(mlp._dispatch(group_sizes, rank))
+            inter = mlp._gmm_compute(
+                h_real,
+                compact_tok,
+                group_sizes,
+                w0,
+                w1,
+                wo,
+                group_offset,
+                w0_s,
+                w1_s,
+                wo_s,
+                w0_b,
+                w1_b,
+                wo_b,
+            )
+            flat_w = w_real.reshape(-1).astype(jnp.float32)
+            valid = (jnp.arange(cap, dtype=jnp.int32) < n_local_hits).astype(jnp.float32)
+            weighted = inter.astype(jnp.float32) * (flat_w[compact_idx] * valid)[:, None]
+            weighted, compact_tok_b = jax.lax.optimization_barrier((weighted, compact_tok))
+            return jnp.zeros((n_tok, h_real.shape[-1]), dtype=jnp.float32).at[compact_tok_b].add(weighted).astype(h_real.dtype)
+
+    return _full_path()
 
 
 def install_int8_experts_patch(qwen3_mod, chunked: bool = False) -> None:
