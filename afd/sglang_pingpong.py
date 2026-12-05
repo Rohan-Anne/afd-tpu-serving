@@ -3,9 +3,132 @@ import os
 import jax
 import jax.numpy as jnp
 from jax import lax, shard_map
+from jax.experimental import pallas as pl
+from jax.experimental.pallas import tpu as pltpu
 from jax.sharding import NamedSharding, PartitionSpec as P
 
 from launch_sglang_afd import run_local_expert
+
+
+def _pallas_bidir_ring_ag_qproj(src_packed, h_norm, w_q, collective_id=0):
+    t_local, d_in = h_norm.shape
+    n_out = w_q.shape[1]
+    n_dev = 8
+    n_steps = 4
+    bn = n_out // n_steps
+
+    def _kernel(
+        src_ref, comp_ref, w_ref, ag_ref, out_ref,
+        cw_send_sem, cw_recv_sem, ccw_send_sem, ccw_recv_sem, local_sem,
+    ):
+        step = pl.program_id(0)
+        rank = lax.axis_index("data")
+        right = ((rank + 1) % n_dev, 0)
+        left = ((rank - 1) % n_dev, 0)
+
+        @pl.when(step == 0)
+        def _init():
+            barrier_sem = pltpu.get_barrier_semaphore()
+            pl.semaphore_signal(barrier_sem, inc=1, device_id=right)
+            pl.semaphore_signal(barrier_sem, inc=1, device_id=left)
+            pl.semaphore_wait(barrier_sem, 2)
+            local_copy = pltpu.make_async_copy(src_ref, ag_ref.at[rank], local_sem)
+            local_copy.start()
+            local_copy.wait()
+
+        cw_send_slot = (rank - step) % n_dev
+        cw_recv_slot = (rank - step - 1) % n_dev
+        ccw_send_slot = (rank + step) % n_dev
+        ccw_recv_slot = (rank + step + 1) % n_dev
+
+        cw_send = pltpu.make_async_remote_copy(
+            src_ref=ag_ref.at[cw_send_slot],
+            dst_ref=ag_ref.at[cw_send_slot],
+            send_sem=cw_send_sem,
+            recv_sem=cw_recv_sem,
+            device_id=right,
+        )
+        cw_recv = pltpu.make_async_remote_copy(
+            src_ref=ag_ref.at[cw_recv_slot],
+            dst_ref=ag_ref.at[cw_recv_slot],
+            send_sem=cw_send_sem,
+            recv_sem=cw_recv_sem,
+            device_id=right,
+        )
+        ccw_send = pltpu.make_async_remote_copy(
+            src_ref=ag_ref.at[ccw_send_slot],
+            dst_ref=ag_ref.at[ccw_send_slot],
+            send_sem=ccw_send_sem,
+            recv_sem=ccw_recv_sem,
+            device_id=left,
+        )
+        ccw_recv = pltpu.make_async_remote_copy(
+            src_ref=ag_ref.at[ccw_recv_slot],
+            dst_ref=ag_ref.at[ccw_recv_slot],
+            send_sem=ccw_send_sem,
+            recv_sem=ccw_recv_sem,
+            device_id=left,
+        )
+
+        cw_send.start()
+
+        @pl.when(step < n_steps - 1)
+        def _start_ccw():
+            ccw_send.start()
+
+        out_ref[...] = jnp.dot(
+            comp_ref[...], w_ref[...], preferred_element_type=jnp.float32
+        ).astype(h_norm.dtype)
+
+        cw_send.wait_send()
+        cw_recv.wait_recv()
+
+        @pl.when(step < n_steps - 1)
+        def _wait_ccw():
+            ccw_send.wait_send()
+            ccw_recv.wait_recv()
+
+        @pl.when(step == n_steps - 1)
+        def _exit():
+            def _exit_barrier(second_sem):
+                pl.semaphore_signal(second_sem, inc=1, device_id=right)
+                pl.semaphore_signal(second_sem, inc=1, device_id=left)
+                pl.semaphore_wait(second_sem, 2)
+
+            pl.run_scoped(_exit_barrier, pltpu.SemaphoreType.REGULAR)
+
+    grid_spec = pltpu.PrefetchScalarGridSpec(
+        num_scalar_prefetch=0,
+        grid=(n_steps,),
+        in_specs=[
+            pl.BlockSpec(memory_space=pl.ANY),
+            pl.BlockSpec((t_local, d_in), lambda s: (0, 0)),
+            pl.BlockSpec((d_in, bn), lambda s: (0, s)),
+        ],
+        out_specs=[
+            pl.BlockSpec(memory_space=pl.ANY),
+            pl.BlockSpec((t_local, bn), lambda s: (0, s)),
+        ],
+        scratch_shapes=[
+            pltpu.SemaphoreType.DMA,
+            pltpu.SemaphoreType.DMA,
+            pltpu.SemaphoreType.DMA,
+            pltpu.SemaphoreType.DMA,
+            pltpu.SemaphoreType.DMA,
+        ],
+    )
+    return pl.pallas_call(
+        _kernel,
+        out_shape=[
+            jax.ShapeDtypeStruct((n_dev, t_local, src_packed.shape[-1]), src_packed.dtype),
+            jax.ShapeDtypeStruct((t_local, n_out), h_norm.dtype),
+        ],
+        grid_spec=grid_spec,
+        compiler_params=pltpu.CompilerParams(
+            collective_id=collective_id,
+            has_side_effects=True,
+        ),
+    )(src_packed, h_norm, w_q)
 
 
 def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
@@ -35,10 +158,13 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
         w_c,
         w_post_norm,
         w_gate,
+        q_pre=None,
+        h_norm_pre=None,
     ):
         attn = layer.self_attn
-        h_norm = _rms_norm(h_in, w_in_norm, layer.input_layernorm.epsilon)
-        q = (h_norm @ w_q).reshape(-1, attn.q_head_num, attn.head_dim)
+        h_norm = h_norm_pre if h_norm_pre is not None else _rms_norm(h_in, w_in_norm, layer.input_layernorm.epsilon)
+        q_mat = q_pre if q_pre is not None else (h_norm @ w_q)
+        q = q_mat.reshape(-1, attn.q_head_num, attn.head_dim)
         k = (h_norm @ w_k).reshape(-1, attn.kv_head_num, attn.head_dim)
         v = (h_norm @ w_v).reshape(-1, attn.kv_head_num, attn.head_dim)
         q = _rms_norm(q, w_qn, attn.q_norm.epsilon)
@@ -78,7 +204,12 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
         return res_post, h_post, top_w, top_ids.astype(jnp.int32), kv_out
 
     def afd_pingpong_model_call(self, forward_batch, token_to_kv_pool):
-        if not forward_batch.forward_mode.is_decode():
+        is_decode = forward_batch.forward_mode.is_decode()
+        is_extend = (
+            forward_batch.forward_mode.is_extend()
+            and os.environ.get("AFD_PREFILL_PINGPONG", "0") == "1"
+        )
+        if not (is_decode or is_extend):
             return orig_model_call(self, forward_batch, token_to_kv_pool)
 
         mesh = self.layers[0].mesh
@@ -97,9 +228,14 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
         hidden_states = self.embed_tokens(forward_batch.input_ids)
         b_total = hidden_states.shape[0]
         b_dp = b_total // n_total
-        min_b_dp = int(os.environ.get("AFD_PINGPONG_MIN_BDP", "4"))
-        if b_dp < max(2, min_b_dp) or b_dp % 2 != 0:
-            return orig_model_call(self, forward_batch, token_to_kv_pool)
+        if is_decode:
+            min_b_dp = int(os.environ.get("AFD_PINGPONG_MIN_BDP", "4"))
+            if b_dp < max(2, min_b_dp) or b_dp % 2 != 0:
+                return orig_model_call(self, forward_batch, token_to_kv_pool)
+        else:
+            min_ext_tdp = int(os.environ.get("AFD_PREFILL_PP_MIN_TDP", "512"))
+            if b_dp < max(2, min_ext_tdp) or b_dp % 2 != 0:
+                return orig_model_call(self, forward_batch, token_to_kv_pool)
 
         half = b_dp // 2
         n_ffn = n_total - n_attn
@@ -107,6 +243,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
         k_top = self.layers[0].topk.topk
         d = hidden_states.shape[-1]
         dtype = hidden_states.dtype
+        page_size = fa_backend.page_size
 
         p_data = P("data")
         p_data_2d = P("data", None)
@@ -120,6 +257,22 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
         def vary(x):
             return lax.pcast(x, ("data",), to="varying")
 
+        use_pallas_ag = (
+            is_decode
+            and os.environ.get("AFD_PALLAS_RING_AG", "0") == "1"
+            and n_total == 8
+            and half >= 8
+            and half % 8 == 0
+        )
+        d_pack = d + 2 * k_top
+        d_pad = ((d_pack + 127) // 128) * 128
+
+        def pack_only(hp, tw, ti):
+            packed = jnp.concatenate([hp, tw, ti.astype(dtype)], axis=-1)
+            if d_pad > d_pack:
+                packed = jnp.pad(packed, ((0, 0), (0, d_pad - d_pack)))
+            return packed
+
         def pack_and_gather(hp, tw, ti):
             packed = jnp.concatenate([hp, tw, ti.astype(dtype)], axis=-1)
             return lax.all_gather(packed, "data", tiled=False)[:n_attn].reshape(
@@ -132,21 +285,56 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
             ids_r = ag[:, d + k_top :].astype(jnp.int32)
             return h_r, w_r, ids_r
 
-        p_ag = p_none
+        p_ag = p_data_2d if use_pallas_ag else p_none
 
         def split_meta(h_loc, pos_loc, seq_loc, pages_loc, cu_q_loc, cu_kv_loc, dist_loc):
             h0, h1 = h_loc[:half], h_loc[half:]
             pos0, pos1 = pos_loc[:half], pos_loc[half:]
-            seq0, seq1 = seq_loc[:half], seq_loc[half:]
-            cu_q0 = cu_q_loc[: half + 1]
-            cu_q1 = cu_q_loc[half:] - cu_q_loc[half]
-            cu_kv0 = cu_kv_loc[: half + 1]
-            kv_off = cu_kv_loc[half]
-            cu_kv1 = cu_kv_loc[half:] - kv_off
+            if is_decode:
+                seq0, seq1 = seq_loc[:half], seq_loc[half:]
+                cu_q0 = cu_q_loc[: half + 1]
+                cu_q1 = cu_q_loc[half:] - cu_q_loc[half]
+                cu_kv0 = cu_kv_loc[: half + 1]
+                kv_off = cu_kv_loc[half]
+                cu_kv1 = cu_kv_loc[half:] - kv_off
+                pages0 = pages_loc
+                pages1 = jnp.roll(pages_loc, -kv_off, axis=0)
+                dist0 = jnp.minimum(dist_loc, half)
+                dist1 = jnp.maximum(dist_loc - half, 0)
+                return h0, h1, pos0, pos1, seq0, seq1, pages0, pages1, cu_q0, cu_q1, cu_kv0, cu_kv1, dist0, dist1
+
+            # EXTEND (prefill): split global token range [0, 2*half) into M0=[0, half) and M1=[half, 2*half)
+            # Preserves exact causal KV order because M0 finishes writing kv_mid before M1 reads kv_mid.
+            bs_dp = seq_loc.shape[0]
+            q_start = cu_q_loc[:-1]
+            q_end = cu_q_loc[1:]
+            q_len = q_end - q_start
+            prefix_len = jnp.maximum(seq_loc - q_len, 0)
+
+            q0_len = jnp.clip(jnp.minimum(q_end, half) - q_start, 0, half)
+            active0 = q0_len > 0
+            n0 = jnp.sum(active0, dtype=jnp.int32)
+            seq0 = jnp.where(active0, prefix_len + q0_len, 0)
+            cu_q0 = jnp.concatenate([jnp.zeros((1,), jnp.int32), jnp.cumsum(q0_len, dtype=jnp.int32)])
+            cu_kv0 = cu_kv_loc
             pages0 = pages_loc
-            pages1 = jnp.roll(pages_loc, -kv_off, axis=0)
-            dist0 = jnp.minimum(dist_loc, half)
-            dist1 = jnp.maximum(dist_loc - half, 0)
+            dist0 = jnp.array([0, n0, n0], dtype=jnp.int32)
+
+            q1_len = jnp.clip(q_end - jnp.maximum(q_start, half), 0, half)
+            active1 = q1_len > 0
+            n1 = jnp.sum(active1, dtype=jnp.int32)
+            s_first = jnp.argmax(active1)
+            idx_bs = jnp.arange(bs_dp, dtype=jnp.int32)
+            q1_rolled = jnp.where(idx_bs < n1, jnp.roll(q1_len, -s_first), 0)
+            seq1_raw = jnp.where(active1, prefix_len + q0_len + q1_len, 0)
+            seq1 = jnp.where(idx_bs < n1, jnp.roll(seq1_raw, -s_first), 0)
+            cu_q1 = jnp.concatenate([jnp.zeros((1,), jnp.int32), jnp.cumsum(q1_rolled, dtype=jnp.int32)])
+            kv_off = cu_kv_loc[s_first]
+            cu_kv1_raw = jnp.roll(cu_kv_loc[:-1], -s_first) - kv_off
+            cu_kv1_body = jnp.where(idx_bs < n1, jnp.maximum(cu_kv1_raw, 0), 0)
+            cu_kv1 = jnp.concatenate([cu_kv1_body, jnp.array([jnp.maximum(cu_kv_loc[-1] - kv_off, 0)], dtype=jnp.int32)])
+            pages1 = jnp.roll(pages_loc, -(kv_off // page_size), axis=0)
+            dist1 = jnp.array([0, n1, n1], dtype=jnp.int32)
             return h0, h1, pos0, pos1, seq0, seq1, pages0, pages1, cu_q0, cu_q1, cu_kv0, cu_kv1, dist0, dist1
 
         h0, h1, pos0, pos1, seq0, seq1, pages0, pages1, cu_q0, cu_q1, cu_kv0, cu_kv1, dist0, dist1 = shard_map(
@@ -233,7 +421,8 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                 lambda kv: (zero_h, zero_h, zero_w, zero_ids, kv),
                 operand=kv_in,
             )
-            return res, pack_and_gather(hp, tw, ti), kv_mid
+            ag_out = pack_only(hp, tw, ti) if use_pallas_ag else pack_and_gather(hp, tw, ti)
+            return res, ag_out, kv_mid
 
         cur_res0, cur_ag, cur_kv_mid = shard_map(
             prologue_fn,
@@ -263,14 +452,22 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                 zero_ids = vary(jnp.zeros((half, k_top), dtype=jnp.int32))
                 zero_full = vary(jnp.zeros((n_total * half, d), dtype=dtype))
 
+                if use_pallas_ag:
+                    h1_norm_pre = _rms_norm(h1_in, aw_loc[0], layer.input_layernorm.epsilon)
+                    ag_3d, q1_pre = _pallas_bidir_ring_ag_qproj(ag_in, h1_norm_pre, aw_loc[1], collective_id=0)
+                    ag_eff = ag_3d[:n_attn, :, :d_pack].reshape(n_attn * half, d_pack)
+                else:
+                    h1_norm_pre, q1_pre, ag_eff = None, None, ag_in
+
                 def branch_a1(kv):
                     r1, hp1, w1_t, id1_t, kv_done = _run_attn_micro(
-                        h1_in, pos_in, kv, seq_in, pg_in, cq_in, ckv_in, ds_in, layer, *aw_loc
+                        h1_in, pos_in, kv, seq_in, pg_in, cq_in, ckv_in, ds_in, layer, *aw_loc,
+                        q_pre=q1_pre, h_norm_pre=h1_norm_pre,
                     )
                     return r1, hp1, w1_t, id1_t, kv_done, zero_full
 
                 def branch_m0(kv):
-                    h_r, w_r, ids_r = unpack_gathered(ag_in)
+                    h_r, w_r, ids_r = unpack_gathered(ag_eff)
                     m0 = run_local_expert(layer.mlp, h_r, w_r, ids_r, rank, *mw_loc)
                     pad = jnp.zeros((n_ffn * half, d), dtype=dtype)
                     return zero_h, zero_h, zero_w, zero_ids, kv, jnp.concatenate([m0, pad], axis=0)
@@ -278,7 +475,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                 res1, hp1, tw1, ti1, kv_done, m0_full = lax.cond(
                     is_attn, branch_a1, branch_m0, operand=kv_in
                 )
-                ag_next = pack_and_gather(hp1, tw1, ti1)
+                ag_next = pack_only(hp1, tw1, ti1) if use_pallas_ag else pack_and_gather(hp1, tw1, ti1)
                 m0_out = lax.psum_scatter(m0_full, "data", scatter_dimension=0, tiled=True)
                 h0_next = lax.cond(is_attn, lambda p: p[0] + p[1], lambda p: p[0], (res0_in, m0_out))
                 return res1, h0_next, ag_next, kv_done
@@ -311,14 +508,22 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                     zero_ids = vary(jnp.zeros((half, k_top), dtype=jnp.int32))
                     zero_full = vary(jnp.zeros((n_total * half, d), dtype=dtype))
 
+                    if use_pallas_ag:
+                        h0_norm_pre = _rms_norm(h0_in, aw_loc[0], next_layer.input_layernorm.epsilon)
+                        ag_3d, q0_pre = _pallas_bidir_ring_ag_qproj(ag_in, h0_norm_pre, aw_loc[1], collective_id=1)
+                        ag_eff = ag_3d[:n_attn, :, :d_pack].reshape(n_attn * half, d_pack)
+                    else:
+                        h0_norm_pre, q0_pre, ag_eff = None, None, ag_in
+
                     def branch_a0(kv):
                         r0, hp0_n, w0_t, id0_t, kv_m = _run_attn_micro(
-                            h0_in, pos_in, kv, seq_in, pg_in, cq_in, ckv_in, ds_in, next_layer, *aw_loc
+                            h0_in, pos_in, kv, seq_in, pg_in, cq_in, ckv_in, ds_in, next_layer, *aw_loc,
+                            q_pre=q0_pre, h_norm_pre=h0_norm_pre,
                         )
                         return r0, hp0_n, w0_t, id0_t, kv_m, zero_full
 
                     def branch_m1(kv):
-                        h_r, w_r, ids_r = unpack_gathered(ag_in)
+                        h_r, w_r, ids_r = unpack_gathered(ag_eff)
                         m1 = run_local_expert(layer.mlp, h_r, w_r, ids_r, rank, *mw_loc)
                         pad = jnp.zeros((n_ffn * half, d), dtype=dtype)
                         return zero_h, zero_h, zero_w, zero_ids, kv, jnp.concatenate([m1, pad], axis=0)
@@ -326,7 +531,7 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                     res0_n, hp0_n, tw0_n, ti0_n, kv_m, m1_full = lax.cond(
                         is_attn, branch_a0, branch_m1, operand=kv_in
                     )
-                    ag_next = pack_and_gather(hp0_n, tw0_n, ti0_n)
+                    ag_next = pack_only(hp0_n, tw0_n, ti0_n) if use_pallas_ag else pack_and_gather(hp0_n, tw0_n, ti0_n)
                     m1_out = lax.psum_scatter(m1_full, "data", scatter_dimension=0, tiled=True)
                     h1_next = lax.cond(is_attn, lambda p: p[0] + p[1], lambda p: p[0], (res1_in, m1_out))
                     return res0_n, h1_next, ag_next, kv_m
@@ -347,9 +552,16 @@ def install_pingpong_patch(qwen3_mod, fa_mod, n_attn: int):
                     rank = lax.axis_index("data")
                     is_attn = rank < n_attn
                     zero_full = vary(jnp.zeros((n_total * half, d), dtype=dtype))
+                    ag_eff = (
+                        lax.all_gather(ag_in[:, :d_pack], "data", tiled=False)[:n_attn].reshape(
+                            n_attn * half, d_pack
+                        )
+                        if use_pallas_ag
+                        else ag_in
+                    )
 
                     def branch_m1(_):
-                        h_r, w_r, ids_r = unpack_gathered(ag_in)
+                        h_r, w_r, ids_r = unpack_gathered(ag_eff)
                         m1 = run_local_expert(layer.mlp, h_r, w_r, ids_r, rank, *mw_loc)
                         pad = jnp.zeros((n_ffn * half, d), dtype=dtype)
                         return jnp.concatenate([m1, pad], axis=0)
