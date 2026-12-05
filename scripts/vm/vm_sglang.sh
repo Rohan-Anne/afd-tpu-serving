@@ -27,6 +27,7 @@ AFD_RDMA="${AFD_RDMA:-0}"
 MIXED_CHUNK="${SGLANG_MIXED_CHUNK:-0}"
 CHUNKED_PREFILL="${SGLANG_CHUNKED_PREFILL_SIZE:-}"
 SGLANG_PROFILE="${SGLANG_PROFILE:-1}"
+PROFILE_STEADY_USERS=0
 INPUT_LEN="${SGLANG_INPUT_LEN:-1024}"
 OUTPUT_LEN="${SGLANG_OUTPUT_LEN:-256}"
 KV_DTYPE="${SGLANG_KV_DTYPE:-auto}"
@@ -100,14 +101,26 @@ case "$MODE" in
     ;;
   sglang_afd4_pingpong_int8_rdma_dec1k)
     AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; AFD_RDMA=1
-    INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"
+    INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"; PROFILE_STEADY_USERS=128
+    ;;
+  sglang_afd4_rs_snake_int8_dec1k)
+    AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1
+    INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"; PROFILE_STEADY_USERS=128
+    ;;
+  sglang_afd4_pingpong_int8_rdma_c64)
+    AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; AFD_RDMA=1
+    CONCURRENCIES="64"; SGLANG_PROFILE=0
+    ;;
+  sglang_dp4_int8_c64)
+    AFD_INT8_EXPERTS=1; CONCURRENCIES="64"; SGLANG_PROFILE=0
+    SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8)
     ;;
   sglang_afd4_pingpong_int8_dec1k)
     AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1
     INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"
     ;;
   sglang_dp4_int8_dec1k)
-    AFD_INT8_EXPERTS=1; INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"
+    AFD_INT8_EXPERTS=1; INPUT_LEN=256; OUTPUT_LEN=1024; CONCURRENCIES="${SGLANG_CONCURRENCIES:-64 128}"; PROFILE_STEADY_USERS=128
     SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8)
     ;;
   sglang_afd4_pingpong_int8_fp8kv)
@@ -475,6 +488,39 @@ for c in $CONCURRENCIES; do
     upload_results
   done
 done
+
+if [ "$PROFILE_STEADY_USERS" -gt 0 ]; then
+  echo "$(date -Is) capturing steady-state decode profile at $PROFILE_STEADY_USERS users"
+  python3 - "$MODEL" "$PORT" "$PROFILE_STEADY_USERS" "$INPUT_LEN" "$OUTPUT_LEN" <<'PY' || echo "WARN: steady-state profiling failed"
+import concurrent.futures, json, random, sys, time, urllib.request
+
+model, port, users, in_len, out_len = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+headers = {"Content-Type": "application/json"}
+
+def post(path, payload, timeout=120):
+    req = urllib.request.Request(f"http://localhost:{port}{path}", json.dumps(payload).encode(), headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+rng = random.Random(7)
+prompts = [[rng.randint(100, 10000) for _ in range(in_len)] for _ in range(users)]
+
+def send_one(p):
+    return post("/v1/completions", {"model": model, "prompt": p, "temperature": 0, "max_tokens": out_len, "ignore_eos": True}, timeout=900)
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=users) as pool:
+    futures = [pool.submit(send_one, p) for p in prompts]
+    time.sleep(10)
+    post("/start_profile", {"output_dir": f"/profile/steady_c{users}", "num_steps": 5})
+    for f in futures:
+        f.result()
+try:
+    post("/stop_profile", {})
+except Exception:
+    pass
+print("STEADY_PROFILE_OK")
+PY
+fi
 
 if [ "$SGLANG_PROFILE" = 1 ]; then
   echo "$(date -Is) capturing post-bench prefill+decode profile"
