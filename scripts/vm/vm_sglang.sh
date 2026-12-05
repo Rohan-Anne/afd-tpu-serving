@@ -114,6 +114,29 @@ case "$MODE" in
     AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1; AFD_RDMA=1
     CONCURRENCIES="64"; SGLANG_PROFILE=0
     ;;
+  sglang_cmp_*)
+    # sglang_cmp_<config>_<workload>: one same-VM comparison grid.
+    cmp_rest=${MODE#sglang_cmp_}; cmp_cfg=${cmp_rest%%_*}; cmp_wl=${cmp_rest#*_}
+    case "$cmp_cfg" in
+      coloc) AFD_INT8_EXPERTS=1; SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8) ;;
+      rdma|ring|combo)
+        AFD_N_ATTN=4; AFD_SKIP_EXP_ATTN=1; AFD_LAYOUT=row_snake; AFD_RS_COMBINE=1; AFD_INT8_EXPERTS=1; AFD_PINGPONG=1
+        case "$cmp_cfg" in
+          rdma) AFD_RDMA=1 ;;
+          ring) AFD_PALLAS_RING_AG=1; AFD_COMPACT_PREFILL=1; AFD_SKIP_EXP_LMHEAD=1 ;;
+          combo) AFD_RDMA=1; AFD_COMPACT_PREFILL=1; AFD_SKIP_EXP_LMHEAD=1 ;;
+        esac
+        ;;
+      *) echo "unknown comparison config $cmp_cfg" >&2; exit 2 ;;
+    esac
+    case "$cmp_wl" in
+      chat) INPUT_LEN=1024; OUTPUT_LEN=256; SGLANG_GSM8K_LIMIT=200 ;;
+      dec) INPUT_LEN=256; OUTPUT_LEN=1024 ;;
+      4k) INPUT_LEN=4096; OUTPUT_LEN=256 ;;
+      *) echo "unknown comparison workload $cmp_wl" >&2; exit 2 ;;
+    esac
+    CONCURRENCIES="64 128"; SGLANG_PROFILE=0
+    ;;
   sglang_dp4_int8_c64)
     AFD_INT8_EXPERTS=1; CONCURRENCIES="64"; SGLANG_PROFILE=0
     SERVE_ARGS=(--tp-size 8 --dp-size 4 --ep-size 8)
